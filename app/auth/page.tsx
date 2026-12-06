@@ -15,7 +15,7 @@ import {
   User,
   UtensilsCrossed,
 } from "lucide-react";
-import { useAuth } from "@/lib/auth";
+import { getRoleHomePath, useAuth } from "@/lib/auth";
 import type { MemberRole } from "@/lib/types";
 
 const ROLES: Array<{ value: MemberRole; label: string; desc: string }> = [
@@ -49,13 +49,15 @@ function AuthFormContent() {
         await signUp({ name, email, password, role });
         router.push(nextUrl || "/onboarding");
       } else {
-        const loggedIn = await signIn({ email, password, role });
-        router.push(
-          nextUrl ||
-            (loggedIn.restaurantSlug
-              ? `/${loggedIn.restaurantSlug}/admin`
-              : "/onboarding")
-        );
+        const loggedIn = await signIn({ email, password });
+        const roleHome = getRoleHomePath(loggedIn.role, loggedIn.restaurantSlug);
+        // Only honor ?next if it doesn't cross into a disallowed role area
+        const nextAllowed =
+          nextUrl &&
+          !(loggedIn.role !== "owner" && nextUrl.includes("/admin")) &&
+          !(loggedIn.role === "kitchen" && nextUrl.includes("/staff")) &&
+          !(loggedIn.role === "staff" && nextUrl.includes("/kitchen"));
+        router.push(nextAllowed ? nextUrl : roleHome);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
@@ -186,32 +188,39 @@ function AuthFormContent() {
               </div>
             </div>
 
-            {/* Role Selector */}
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
-                <Shield className="h-3.5 w-3.5 text-brand-accent" />
-                Workspace Role
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {ROLES.map((r) => (
-                  <button
-                    key={r.value}
-                    type="button"
-                    onClick={() => setRole(r.value)}
-                    className={`rounded-xl border px-2.5 py-2 text-left transition ${
-                      role === r.value
-                        ? "border-brand-accent bg-brand-accent-soft"
-                        : "border-surface-border bg-surface-canvas hover:border-ink-muted"
-                    }`}
-                  >
-                    <p className="text-xs font-bold text-ink-primary">{r.label}</p>
-                    <p className="mt-0.5 line-clamp-1 text-[10px] text-ink-secondary">
-                      {r.desc}
-                    </p>
-                  </button>
-                ))}
+            {/* Role Selector (Signup only; Sign-In routes authoritatively by account role) */}
+            {tab === "signup" ? (
+              <div>
+                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                  <Shield className="h-3.5 w-3.5 text-brand-accent" />
+                  Workspace Role
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {ROLES.map((r) => (
+                    <button
+                      key={r.value}
+                      type="button"
+                      onClick={() => setRole(r.value)}
+                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                        role === r.value
+                          ? "border-brand-accent bg-brand-accent-soft"
+                          : "border-surface-border bg-surface-canvas hover:border-ink-muted"
+                      }`}
+                    >
+                      <p className="text-xs font-bold text-ink-primary">{r.label}</p>
+                      <p className="mt-0.5 line-clamp-1 text-[10px] text-ink-secondary">
+                        {r.desc}
+                      </p>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              <p className="rounded-xl bg-surface-canvas px-3 py-2 text-[11px] text-ink-secondary">
+                Owners, Staff, and Kitchen members are automatically routed to their
+                assigned console upon sign-in.
+              </p>
+            )}
 
             {error && (
               <div className="rounded-xl border border-status-alert/30 bg-status-alert/10 px-3.5 py-2.5 text-xs font-medium text-status-alert">

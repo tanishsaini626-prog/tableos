@@ -19,7 +19,10 @@ import {
 import { BillAndReviewDrawer } from "@/components/guest/BillAndReviewDrawer";
 import { CartDrawer } from "@/components/guest/CartDrawer";
 import { DishDetailDrawer } from "@/components/guest/DishDetailDrawer";
-import { GuestIdentityModal } from "@/components/guest/GuestIdentityModal";
+import {
+  GuestIdentityModal,
+  type GuestProfile,
+} from "@/components/guest/GuestIdentityModal";
 import { LiveOrderTracker } from "@/components/guest/LiveOrderTracker";
 import { useTableCart } from "@/components/guest/types";
 import { formatMoney } from "@/lib/store";
@@ -118,9 +121,10 @@ export default function GuestTablePage({
     [snapshot, tableId]
   );
 
-  // Guest identity persisted in sessionStorage per table
-  const [guestName, setGuestName] = useState<string>("");
+  // Guest profile persisted in localStorage per restaurant + sessionStorage per table
+  const [guestProfile, setGuestProfile] = useState<GuestProfile | null>(null);
   const [identityPromptOpen, setIdentityPromptOpen] = useState(false);
+  const guestName = guestProfile?.name ?? "";
 
   // View & filter state
   const [activeTab, setActiveTab] = useState<"menu" | "tracker">("menu");
@@ -141,13 +145,34 @@ export default function GuestTablePage({
     }, 2200);
   };
 
-  // Load persisted guest identity for this table
+  // Load persisted guest profile for this restaurant / table
   useEffect(() => {
     if (!restaurant || !table || typeof window === "undefined") return;
-    const key = `tableos:guest:${restaurant.id}:${table.id}`;
-    const stored = window.sessionStorage.getItem(key);
-    if (stored) {
-      setGuestName(stored);
+    const restKey = `tableos:guest-profile:${restaurant.id}`;
+    const tableKey = `tableos:guest:${restaurant.id}:${table.id}`;
+
+    try {
+      const savedProfileRaw = window.localStorage.getItem(restKey);
+      if (savedProfileRaw) {
+        const parsed = JSON.parse(savedProfileRaw) as GuestProfile;
+        if (parsed?.name && (parsed.email || parsed.phone)) {
+          setGuestProfile(parsed);
+          setIdentityPromptOpen(false);
+          return;
+        }
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+
+    const legacyName = window.sessionStorage.getItem(tableKey);
+    if (legacyName) {
+      setGuestProfile({
+        name: legacyName,
+        email: "",
+        phone: "",
+        marketingOptIn: true,
+      });
       setIdentityPromptOpen(false);
     } else {
       setIdentityPromptOpen(true);
@@ -243,15 +268,28 @@ export default function GuestTablePage({
 
   const dealItems = snapshot.menuItems.filter((m) => m.is_deal && m.is_available);
 
-  const handleConfirmGuest = (name: string) => {
-    setGuestName(name);
+  const handleConfirmGuest = (profile: GuestProfile) => {
+    setGuestProfile(profile);
     setIdentityPromptOpen(false);
     if (typeof window !== "undefined") {
+      window.localStorage.setItem(
+        `tableos:guest-profile:${restaurant.id}`,
+        JSON.stringify(profile)
+      );
       window.sessionStorage.setItem(
         `tableos:guest:${restaurant.id}:${table.id}`,
-        name
+        profile.name
       );
     }
+    void client
+      .captureCustomer({
+        restaurant_id: restaurant.id,
+        name: profile.name,
+        email: profile.email || null,
+        phone: profile.phone || null,
+        marketing_opt_in: profile.marketingOptIn,
+      })
+      .catch(() => {});
   };
 
   const handleQuickAdd = (dish: MenuItem) => {
@@ -334,6 +372,18 @@ export default function GuestTablePage({
       total_amount: payload.totalAmount,
       payment_method: payload.paymentMethod,
     });
+    if (guestProfile && (guestProfile.email || guestProfile.phone)) {
+      void client
+        .captureCustomer({
+          restaurant_id: restaurant.id,
+          name: guestProfile.name,
+          email: guestProfile.email || null,
+          phone: guestProfile.phone || null,
+          marketing_opt_in: guestProfile.marketingOptIn,
+          spent_delta: payload.totalAmount,
+        })
+        .catch(() => {});
+    }
     await refresh();
   };
 
@@ -760,8 +810,8 @@ export default function GuestTablePage({
         open={identityPromptOpen}
         restaurantName={restaurant.name}
         tableLabel={table.label}
-        initialName={guestName}
-        canDismiss={Boolean(guestName)}
+        initialProfile={guestProfile ?? undefined}
+        canDismiss={Boolean(guestProfile)}
         onClose={() => setIdentityPromptOpen(false)}
         onConfirm={handleConfirmGuest}
       />

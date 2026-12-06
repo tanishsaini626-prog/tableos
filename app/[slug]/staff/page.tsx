@@ -127,6 +127,29 @@ function StaffDashboardContent({ slug }: { slug: string }) {
     return map;
   }, [snapshot]);
 
+  // Strict role separation: Kitchen users cannot access Staff Floor
+  if (!isEmbedded && user && user.role === "kitchen" && !pinOperator) {
+    return (
+      <div className="theme-ops flex min-h-screen items-center justify-center bg-[#0D0D0F] p-6 text-center text-[#F5F5F7]">
+        <div className="max-w-sm rounded-3xl border border-[#26262C] bg-[#16161A] p-7">
+          <ChefHat className="mx-auto h-10 w-10 text-[#F25C2A]" />
+          <h1 className="mt-3 text-lg font-extrabold">Kitchen Account Detected</h1>
+          <p className="mt-1.5 text-xs text-[#A1A1AA]">
+            Your account is assigned to the Kitchen Display System and cannot operate the
+            Staff Floor console.
+          </p>
+          <Link
+            href={`/${slug}/kitchen`}
+            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-[#F25C2A] px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange"
+          >
+            Go to Kitchen Display
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   // Guard in live Supabase mode when not embedded and not unlocked via PIN
   const needsLivePinUnlock =
     authMode === "supabase" &&

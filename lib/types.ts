@@ -178,6 +178,19 @@ export interface GameSession {
   status: GameSessionStatus;
 }
 
+export interface Customer {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  marketing_opt_in: boolean;
+  visit_count: number;
+  total_spent: number;
+  last_visit_at: string;
+  created_at: string;
+}
+
 export interface TenantSnapshot {
   restaurant: Restaurant;
   members: RestaurantMember[];
@@ -189,6 +202,7 @@ export interface TenantSnapshot {
   orderItems: OrderItem[];
   reviews: Review[];
   gameSessions: GameSession[];
+  customers: Customer[];
 }
 
 export type RealtimeEntity =
@@ -200,7 +214,8 @@ export type RealtimeEntity =
   | "orders"
   | "order_items"
   | "reviews"
-  | "game_sessions";
+  | "game_sessions"
+  | "customers";
 
 export interface RealtimeMessage {
   restaurantId: string;

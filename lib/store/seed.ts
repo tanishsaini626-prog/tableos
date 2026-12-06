@@ -492,6 +492,44 @@ export function createSeedTenants(): Record<string, TenantSnapshot> {
         status: "active",
       },
     ],
+    customers: [
+      {
+        id: "11111111-1111-4111-8111-111111111951",
+        restaurant_id: zId,
+        name: "Aarav Mehta",
+        email: "aarav.mehta@example.com",
+        phone: "+91 98765 43210",
+        marketing_opt_in: true,
+        visit_count: 4,
+        total_spent: 4820,
+        last_visit_at: minutesAgo(15),
+        created_at: minutesAgo(60 * 24 * 20),
+      },
+      {
+        id: "11111111-1111-4111-8111-111111111952",
+        restaurant_id: zId,
+        name: "Meera Kapoor",
+        email: "meera.k@example.com",
+        phone: "+91 98111 22334",
+        marketing_opt_in: true,
+        visit_count: 2,
+        total_spent: 2190,
+        last_visit_at: minutesAgo(60 * 6),
+        created_at: minutesAgo(60 * 24 * 12),
+      },
+      {
+        id: "11111111-1111-4111-8111-111111111953",
+        restaurant_id: zId,
+        name: "Rohan Verma",
+        email: "rohan.v@example.com",
+        phone: null,
+        marketing_opt_in: false,
+        visit_count: 1,
+        total_spent: 1134.25,
+        last_visit_at: minutesAgo(45),
+        created_at: minutesAgo(45),
+      },
+    ],
   };
 
   // ==========================================================================
@@ -876,6 +914,32 @@ export function createSeedTenants(): Record<string, TenantSnapshot> {
       },
     ],
     gameSessions: [],
+    customers: [
+      {
+        id: "22222222-2222-4222-8222-222222222951",
+        restaurant_id: bId,
+        name: "Elena Rossi",
+        email: "elena.rossi@example.com",
+        phone: "+1 415 555 0198",
+        marketing_opt_in: true,
+        visit_count: 3,
+        total_spent: 194.5,
+        last_visit_at: minutesAgo(20),
+        created_at: minutesAgo(60 * 24 * 15),
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222952",
+        restaurant_id: bId,
+        name: "Daniel Brooks",
+        email: "daniel.b@example.com",
+        phone: "+1 415 555 0144",
+        marketing_opt_in: true,
+        visit_count: 1,
+        total_spent: 62,
+        last_visit_at: minutesAgo(60 * 5),
+        created_at: minutesAgo(60 * 5),
+      },
+    ],
   };
 
   return {

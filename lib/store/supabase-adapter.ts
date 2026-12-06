@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
+  Customer,
   FloorTable,
   GameSession,
   KitchenStation,
@@ -20,6 +21,7 @@ import type {
 } from "../types";
 import { buildStarterMenu } from "./templates";
 import type {
+  CaptureCustomerInput,
   CreateGameSessionInput,
   CreateMenuCategoryInput,
   CreateMenuItemInput,
@@ -46,6 +48,7 @@ const REALTIME_TABLES: RealtimeEntity[] = [
   "order_items",
   "reviews",
   "game_sessions",
+  "customers",
 ];
 
 export class SupabaseAdapter implements RestaurantDataClient {
@@ -231,6 +234,7 @@ export class SupabaseAdapter implements RestaurantDataClient {
       orderItems: [],
       reviews: [],
       gameSessions: [],
+      customers: [],
     };
   }
 
@@ -262,6 +266,7 @@ export class SupabaseAdapter implements RestaurantDataClient {
       orderItems,
       reviews,
       gameSessions,
+      customers,
     ] = await Promise.all([
       this.client
         .from("restaurant_members")
@@ -275,11 +280,12 @@ export class SupabaseAdapter implements RestaurantDataClient {
       this.listOrderItems(restaurantId),
       this.listReviews(restaurantId),
       this.listGameSessions(restaurantId),
+      this.listCustomers(restaurantId).catch(() => [] as Customer[]),
     ]);
 
     return {
       restaurant,
-      members: ((membersRes.data ?? []) as RestaurantMember[]),
+      members: (membersRes.data ?? []) as RestaurantMember[],
       stations,
       tables,
       categories,
@@ -288,6 +294,7 @@ export class SupabaseAdapter implements RestaurantDataClient {
       orderItems,
       reviews,
       gameSessions,
+      customers,
     };
   }
 
@@ -903,6 +910,44 @@ export class SupabaseAdapter implements RestaurantDataClient {
 
   async submitReview(input: CreateReviewInput): Promise<Review> {
     return this.createReview(input);
+  }
+
+  async listCustomers(restaurantId: string): Promise<Customer[]> {
+    const { data, error } = await this.client
+      .from("customers")
+      .select("*")
+      .eq("restaurant_id", restaurantId)
+      .order("last_visit_at", { ascending: false });
+    if (error) return [];
+    return ((data ?? []) as Customer[]).map((c) => ({
+      ...c,
+      total_spent: Number(c.total_spent) || 0,
+    }));
+  }
+
+  async captureCustomer(input: CaptureCustomerInput): Promise<void> {
+    // Capture via server-only API route so anon guests never read/write customers directly
+    await fetch("/api/customers/capture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        restaurantId: input.restaurant_id,
+        name: input.name,
+        email: input.email ?? undefined,
+        phone: input.phone ?? undefined,
+        marketingOptIn: input.marketing_opt_in,
+        spentDelta: input.spent_delta ?? 0,
+      }),
+    });
+  }
+
+  async deleteCustomer(restaurantId: string, customerId: string): Promise<void> {
+    const { error } = await this.client
+      .from("customers")
+      .delete()
+      .eq("restaurant_id", restaurantId)
+      .eq("id", customerId);
+    if (error) throw error;
   }
 
   async listGameSessions(restaurantId: string): Promise<GameSession[]> {

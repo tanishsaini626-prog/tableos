@@ -153,3 +153,10 @@ INSERT INTO public.restaurant_members (id, restaurant_id, user_id, name, email, 
   ('22222222-2222-4222-8222-222222222902', '22222222-2222-4222-8222-222222222101', NULL, 'Sofia Conti', 'sofia@bellanapoli.demo', 'staff', '1111', true),
   ('22222222-2222-4222-8222-222222222903', '22222222-2222-4222-8222-222222222101', NULL, 'Chef Luca', 'luca@bellanapoli.demo', 'kitchen', '2222', true)
 ON CONFLICT (id) DO NOTHING;
+
+-- 9. SAMPLE CUSTOMERS FOR OWNER CRM DEMO
+INSERT INTO public.customers (id, restaurant_id, name, email, phone, marketing_opt_in, visit_count, total_spent) VALUES
+  ('11111111-1111-4111-8111-111111111951', '11111111-1111-4111-8111-111111111101', 'Aarav Mehta', 'aarav.mehta@example.com', '+91 98765 43210', true, 4, 4820),
+  ('11111111-1111-4111-8111-111111111952', '11111111-1111-4111-8111-111111111101', 'Meera Kapoor', 'meera.k@example.com', '+91 98111 22334', true, 2, 2190),
+  ('22222222-2222-4222-8222-222222222951', '22222222-2222-4222-8222-222222222101', 'Elena Rossi', 'elena.rossi@example.com', '+1 415 555 0198', true, 3, 194.50)
+ON CONFLICT (id) DO NOTHING;

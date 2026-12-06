@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS public.order_items (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   restaurant_id  UUID NOT NULL REFERENCES public.restaurants(id) ON DELETE CASCADE,
   order_id       UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
-  menu_item_id   UUID NOT NULL REFERENCES public.menu_items(id) ON DELETE RESTRICT,
+  menu_item_id   UUID REFERENCES public.menu_items(id) ON DELETE SET NULL,
   station_id     UUID REFERENCES public.kitchen_stations(id) ON DELETE SET NULL,
   guest_name     TEXT NOT NULL DEFAULT 'Guest',
   quantity       INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
@@ -136,6 +136,27 @@ CREATE TABLE IF NOT EXISTS public.order_items (
   status         TEXT NOT NULL DEFAULT 'queued'
                  CHECK (status IN ('queued', 'preparing', 'ready'))
 );
+
+-- Idempotent migration so deleting a menu_item never fails with FK violation (23503)
+ALTER TABLE public.order_items
+  ALTER COLUMN menu_item_id DROP NOT NULL;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.table_constraints
+    WHERE table_schema = 'public'
+      AND table_name = 'order_items'
+      AND constraint_name = 'order_items_menu_item_id_fkey'
+  ) THEN
+    ALTER TABLE public.order_items DROP CONSTRAINT order_items_menu_item_id_fkey;
+  END IF;
+  ALTER TABLE public.order_items
+    ADD CONSTRAINT order_items_menu_item_id_fkey
+    FOREIGN KEY (menu_item_id) REFERENCES public.menu_items(id) ON DELETE SET NULL;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.reviews (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -156,6 +177,19 @@ CREATE TABLE IF NOT EXISTS public.game_sessions (
   scores_json        JSONB NOT NULL DEFAULT '{}'::jsonb,
   status             TEXT NOT NULL DEFAULT 'waiting'
                      CHECK (status IN ('waiting', 'active', 'completed'))
+);
+
+CREATE TABLE IF NOT EXISTS public.customers (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  restaurant_id     UUID NOT NULL REFERENCES public.restaurants(id) ON DELETE CASCADE,
+  name              TEXT NOT NULL,
+  email             TEXT,
+  phone             TEXT,
+  marketing_opt_in  BOOLEAN NOT NULL DEFAULT true,
+  visit_count       INTEGER NOT NULL DEFAULT 1,
+  total_spent       NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  last_visit_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- ============================================================================
@@ -183,6 +217,13 @@ CREATE INDEX IF NOT EXISTS idx_order_items_restaurant_station ON public.order_it
 
 CREATE INDEX IF NOT EXISTS idx_reviews_restaurant ON public.reviews(restaurant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_game_sessions_restaurant ON public.game_sessions(restaurant_id, status);
+CREATE INDEX IF NOT EXISTS idx_customers_restaurant ON public.customers(restaurant_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_restaurant_email
+  ON public.customers(restaurant_id, lower(email))
+  WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_restaurant_phone
+  ON public.customers(restaurant_id, phone)
+  WHERE phone IS NOT NULL;
 
 -- ============================================================================
 -- 3. RLS HELPER FUNCTIONS
@@ -248,6 +289,18 @@ ALTER TABLE public.orders             ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.order_items        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reviews            ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.game_sessions      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.customers          ENABLE ROW LEVEL SECURITY;
+
+-- Base schema & table grants so fresh Supabase projects never hit 42501 permission denied
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO anon, authenticated, service_role;
+
+GRANT SELECT ON public.restaurants, public.kitchen_stations, public.menu_categories, public.menu_items TO anon;
+GRANT SELECT, INSERT, UPDATE ON public.floor_tables, public.orders, public.order_items, public.game_sessions TO anon;
+GRANT SELECT, INSERT ON public.reviews TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- restaurants
@@ -486,6 +539,25 @@ CREATE POLICY "game_sessions_update_tenant"
     OR auth.role() = 'anon'
   );
 
+-- ----------------------------------------------------------------------------
+-- customers (STRICTLY owner-only; anon guests capture via /api/customers/capture)
+-- ----------------------------------------------------------------------------
+DROP POLICY IF EXISTS "customers_owner_select" ON public.customers;
+CREATE POLICY "customers_owner_select"
+  ON public.customers FOR SELECT
+  USING (public.has_restaurant_role(restaurant_id, ARRAY['owner']));
+
+DROP POLICY IF EXISTS "customers_owner_update" ON public.customers;
+CREATE POLICY "customers_owner_update"
+  ON public.customers FOR UPDATE
+  USING (public.has_restaurant_role(restaurant_id, ARRAY['owner']))
+  WITH CHECK (public.has_restaurant_role(restaurant_id, ARRAY['owner']));
+
+DROP POLICY IF EXISTS "customers_owner_delete" ON public.customers;
+CREATE POLICY "customers_owner_delete"
+  ON public.customers FOR DELETE
+  USING (public.has_restaurant_role(restaurant_id, ARRAY['owner']));
+
 -- ============================================================================
 -- 4B. COLUMN-LEVEL ANON GUARD TRIGGERS (prevent guest tampering)
 -- ============================================================================
@@ -558,7 +630,8 @@ DECLARE
     'orders',
     'order_items',
     'reviews',
-    'game_sessions'
+    'game_sessions',
+    'customers'
   ];
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN

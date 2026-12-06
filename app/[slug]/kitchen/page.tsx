@@ -176,6 +176,28 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
     });
   };
 
+  // Strict role separation: Staff users cannot access Kitchen KDS
+  if (!isEmbedded && user && user.role === "staff" && !pinOperator) {
+    return (
+      <div className="theme-ops flex min-h-screen items-center justify-center bg-[#0D0D0F] p-6 text-center text-[#F5F5F7]">
+        <div className="max-w-sm rounded-3xl border border-[#26262C] bg-[#16161A] p-7">
+          <LayoutGrid className="mx-auto h-10 w-10 text-[#F25C2A]" />
+          <h1 className="mt-3 text-lg font-extrabold">Staff Floor Account Detected</h1>
+          <p className="mt-1.5 text-xs text-[#A1A1AA]">
+            Your account is assigned to the Staff Floor console and cannot operate the
+            Kitchen Display System.
+          </p>
+          <Link
+            href={`/${slug}/staff`}
+            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-[#F25C2A] px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange"
+          >
+            Go to Staff Floor Map →
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   const needsLivePinUnlock =
     authMode === "supabase" &&
     !isEmbedded &&

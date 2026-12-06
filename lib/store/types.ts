@@ -1,5 +1,6 @@
 import type {
   BillingProvider,
+  Customer,
   DataMode,
   FloorTable,
   GameScores,
@@ -89,6 +90,15 @@ export interface CreateTeamMemberInput {
   role: MemberRole;
   pin_code: string | null;
   is_active?: boolean;
+}
+
+export interface CaptureCustomerInput {
+  restaurant_id: string;
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  marketing_opt_in: boolean;
+  spent_delta?: number;
 }
 
 export interface CreateMenuCategoryInput {
@@ -276,6 +286,11 @@ export interface RestaurantDataClient {
   listReviews(restaurantId: string): Promise<Review[]>;
   createReview(input: CreateReviewInput): Promise<Review>;
   submitReview(input: CreateReviewInput): Promise<Review>;
+
+  // Customers CRM
+  listCustomers(restaurantId: string): Promise<Customer[]>;
+  captureCustomer(input: CaptureCustomerInput): Promise<void>;
+  deleteCustomer(restaurantId: string, customerId: string): Promise<void>;
 
   // Engagement Hub: Game Sessions
   listGameSessions(restaurantId: string): Promise<GameSession[]>;

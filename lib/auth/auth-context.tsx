@@ -10,9 +10,10 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { getAppUrl } from "../env";
-import { getSupabaseClient, isSupabaseConfigured } from "../store/supabase";
 import { SEED_IDS } from "../store/seed";
+import { getSupabaseClient, isSupabaseConfigured } from "../store/supabase";
 import type { MemberRole } from "../types";
 import type { AuthContextValue, AuthUser, SignInInput, SignUpInput } from "./types";
 
@@ -24,6 +25,15 @@ interface StoredDemoUser extends AuthUser {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function getRoleHomePath(role: MemberRole, slug?: string): string {
+  if (!slug) {
+    return role === "owner" ? "/onboarding" : "/auth";
+  }
+  if (role === "staff") return `/${slug}/staff`;
+  if (role === "kitchen") return `/${slug}/kitchen`;
+  return `/${slug}/admin`;
+}
 
 function readLocalSession(): AuthUser | null {
   if (typeof window === "undefined") return null;
@@ -67,6 +77,116 @@ function writeDemoUsers(users: StoredDemoUser[]): void {
   }
 }
 
+/**
+ * Registers a Staff/Kitchen login account in Local Demo Mode so email+password
+ * logins work identically without Supabase.
+ */
+export function registerDemoAccount(input: {
+  id?: string;
+  name: string;
+  email: string;
+  password: string;
+  role: MemberRole;
+  restaurantId: string;
+  restaurantSlug: string;
+}): void {
+  const email = input.email.trim().toLowerCase();
+  if (!email) return;
+  const users = readDemoUsers().filter((u) => u.email !== email);
+  users.push({
+    id:
+      input.id ??
+      (typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `demo-emp-${Date.now()}`),
+    email,
+    name: input.name.trim() || email.split("@")[0],
+    role: input.role,
+    restaurantId: input.restaurantId,
+    restaurantSlug: input.restaurantSlug,
+    password: input.password,
+  });
+  writeDemoUsers(users);
+}
+
+/**
+ * Authoritatively resolves a Supabase Auth user's role & tenant slug from Postgres
+ * (`restaurant_members` joined with `restaurants`, or `restaurants.owner_id`).
+ */
+async function resolveSupabaseAuthUser(
+  supabase: SupabaseClient,
+  sbUser: User
+): Promise<{ user: AuthUser; disabled?: boolean }> {
+  let role: MemberRole =
+    (sbUser.user_metadata?.role as MemberRole | undefined) ?? "owner";
+  let restaurantId = sbUser.user_metadata?.restaurant_id as string | undefined;
+  let restaurantSlug = sbUser.user_metadata?.restaurant_slug as string | undefined;
+  const displayName =
+    (sbUser.user_metadata?.full_name as string | undefined) ??
+    (sbUser.user_metadata?.name as string | undefined) ??
+    sbUser.email?.split("@")[0] ??
+    "User";
+
+  // 1. Check authoritative restaurant_members record (with joined restaurant slug)
+  const { data: memberRow } = await supabase
+    .from("restaurant_members")
+    .select("role, is_active, restaurant_id, restaurants(slug)")
+    .eq("user_id", sbUser.id)
+    .limit(1)
+    .maybeSingle();
+
+  if (memberRow) {
+    if (memberRow.is_active === false) {
+      return {
+        disabled: true,
+        user: {
+          id: sbUser.id,
+          email: sbUser.email ?? "",
+          name: displayName,
+          role: memberRow.role as MemberRole,
+          restaurantId: memberRow.restaurant_id as string,
+        },
+      };
+    }
+    role = memberRow.role as MemberRole;
+    restaurantId = memberRow.restaurant_id as string;
+    const joined = memberRow.restaurants as
+      | { slug?: string }
+      | Array<{ slug?: string }>
+      | null;
+    const joinedSlug = Array.isArray(joined) ? joined[0]?.slug : joined?.slug;
+    if (joinedSlug) restaurantSlug = joinedSlug;
+  }
+
+  // 2. Fallback: check direct ownership in restaurants
+  if (!restaurantSlug) {
+    const { data: owned } = await supabase
+      .from("restaurants")
+      .select("id, slug")
+      .eq("owner_id", sbUser.id)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (owned) {
+      role = "owner";
+      restaurantId = owned.id as string;
+      restaurantSlug = owned.slug as string;
+    }
+  }
+
+  return {
+    user: {
+      id: sbUser.id,
+      email: sbUser.email ?? "",
+      name: displayName,
+      role,
+      restaurantId,
+      restaurantSlug,
+    },
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,18 +201,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
+    void supabase.auth.getSession().then(async ({ data }) => {
       if (!active) return;
       const sbUser = data.session?.user;
       if (sbUser) {
-        setUser({
-          id: sbUser.id,
-          email: sbUser.email ?? "",
-          name: (sbUser.user_metadata?.name as string | undefined) ?? "Owner",
-          role: (sbUser.user_metadata?.role as MemberRole | undefined) ?? "owner",
-          restaurantId: sbUser.user_metadata?.restaurant_id as string | undefined,
-          restaurantSlug: sbUser.user_metadata?.restaurant_slug as string | undefined,
-        });
+        const resolved = await resolveSupabaseAuthUser(supabase, sbUser);
+        if (!active) return;
+        if (resolved.disabled) {
+          await supabase.auth.signOut();
+          setUser(null);
+        } else {
+          setUser(resolved.user);
+        }
       }
       setLoading(false);
     });
@@ -100,13 +220,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       const sbUser = session?.user;
       if (sbUser) {
-        setUser({
-          id: sbUser.id,
-          email: sbUser.email ?? "",
-          name: (sbUser.user_metadata?.name as string | undefined) ?? "Owner",
-          role: (sbUser.user_metadata?.role as MemberRole | undefined) ?? "owner",
-          restaurantId: sbUser.user_metadata?.restaurant_id as string | undefined,
-          restaurantSlug: sbUser.user_metadata?.restaurant_slug as string | undefined,
+        void resolveSupabaseAuthUser(supabase, sbUser).then((resolved) => {
+          if (!active) return;
+          if (resolved.disabled) {
+            void supabase.auth.signOut();
+            setUser(null);
+          } else {
+            setUser(resolved.user);
+          }
         });
       } else {
         setUser(null);
@@ -123,47 +244,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const supabase = getSupabaseClient();
     if (supabase) {
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: input.email,
+        email: input.email.trim(),
         password: input.password,
       });
       if (error || !data.user) {
         throw new Error(error?.message ?? "Sign in failed.");
       }
 
-      let restaurantId = data.user.user_metadata?.restaurant_id as string | undefined;
-      let restaurantSlug = data.user.user_metadata?.restaurant_slug as string | undefined;
-
-      // Resolve owned or member restaurant from DB if metadata hasn't been stamped yet
-      if (!restaurantSlug) {
-        const { data: owned } = await supabase
-          .from("restaurants")
-          .select("id, slug")
-          .eq("owner_id", data.user.id)
-          .order("created_at", { ascending: true })
-          .limit(1)
-          .maybeSingle();
-
-        if (owned) {
-          restaurantId = owned.id as string;
-          restaurantSlug = owned.slug as string;
-        }
+      const resolved = await resolveSupabaseAuthUser(supabase, data.user);
+      if (resolved.disabled) {
+        await supabase.auth.signOut();
+        throw new Error(
+          "Your staff account has been disabled by the restaurant owner."
+        );
       }
 
-      const nextUser: AuthUser = {
-        id: data.user.id,
-        email: data.user.email ?? input.email,
-        name:
-          (data.user.user_metadata?.name as string | undefined) ??
-          input.email.split("@")[0],
-        role:
-          (data.user.user_metadata?.role as MemberRole | undefined) ??
-          input.role ??
-          "owner",
-        restaurantId,
-        restaurantSlug,
-      };
-      setUser(nextUser);
-      return nextUser;
+      setUser(resolved.user);
+      return resolved.user;
     }
 
     const email = input.email.trim().toLowerCase();
@@ -177,7 +274,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           id: existing.id,
           email: existing.email,
           name: existing.name,
-          role: input.role ?? existing.role,
+          role: existing.role,
           restaurantId: existing.restaurantId,
           restaurantSlug: existing.restaurantSlug,
         }
@@ -202,11 +299,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const supabase = getSupabaseClient();
     if (supabase) {
       const { data, error } = await supabase.auth.signUp({
-        email: input.email,
+        email: input.email.trim(),
         password: input.password,
         options: {
           emailRedirectTo: `${getAppUrl()}/onboarding`,
           data: {
+            full_name: input.name,
             name: input.name,
             role: input.role,
           },
@@ -354,29 +452,29 @@ export function RequireAuth({
   const router = useRouter();
   const pathname = usePathname();
 
+  const isDisallowedRole = Boolean(
+    !loading && user && allowedRoles && !allowedRoles.includes(user.role)
+  );
+
   useEffect(() => {
     if (!loading && !user) {
       const next = encodeURIComponent(pathname || "/onboarding");
       router.replace(`/auth?next=${next}`);
+      return;
     }
-  }, [loading, user, router, pathname]);
 
-  if (loading || !user) {
+    if (isDisallowedRole && user) {
+      // Redirect staff/kitchen straight to their own station route
+      const slugFromPath = pathname?.split("/").filter(Boolean)[0];
+      const targetSlug = user.restaurantSlug || slugFromPath;
+      router.replace(getRoleHomePath(user.role, targetSlug));
+    }
+  }, [loading, user, isDisallowedRole, router, pathname]);
+
+  if (loading || !user || isDisallowedRole) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface-canvas text-sm text-ink-secondary">
-        Checking session...
-      </div>
-    );
-  }
-
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-surface-canvas p-6 text-center">
-        <p className="text-base font-bold text-ink-primary">Access Restricted</p>
-        <p className="max-w-md text-xs text-ink-secondary">
-          Your current role (<span className="font-semibold">{user.role}</span>) does not
-          have permission to view this console.
-        </p>
+        {isDisallowedRole ? "Redirecting to your station..." : "Checking session..."}
       </div>
     );
   }

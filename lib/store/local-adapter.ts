@@ -1,5 +1,6 @@
 import { canAddKitchenStation, canAddTable } from "../plans";
 import type {
+  Customer,
   FloorTable,
   GameSession,
   KitchenStation,
@@ -21,6 +22,7 @@ import type {
 import { createSeedTenants } from "./seed";
 import { buildStarterMenu } from "./templates";
 import type {
+  CaptureCustomerInput,
   CreateGameSessionInput,
   CreateMenuCategoryInput,
   CreateMenuItemInput,
@@ -293,6 +295,7 @@ export class LocalDemoAdapter implements RestaurantDataClient {
       orderItems: [],
       reviews: [],
       gameSessions: [],
+      customers: [],
     };
 
     store[restaurantId] = snapshot;
@@ -315,13 +318,19 @@ export class LocalDemoAdapter implements RestaurantDataClient {
 
   async getTenantSnapshot(restaurantId: string): Promise<TenantSnapshot | null> {
     const store = this.readStore();
-    return store[restaurantId] ? clone(store[restaurantId]) : null;
+    if (!store[restaurantId]) return null;
+    const snap = clone(store[restaurantId]);
+    if (!Array.isArray(snap.customers)) snap.customers = [];
+    return snap;
   }
 
   async getTenantSnapshotBySlug(slug: string): Promise<TenantSnapshot | null> {
     const store = this.readStore();
     const match = Object.values(store).find((t) => t.restaurant.slug === slug);
-    return match ? clone(match) : null;
+    if (!match) return null;
+    const snap = clone(match);
+    if (!Array.isArray(snap.customers)) snap.customers = [];
+    return snap;
   }
 
   async listKitchenStations(restaurantId: string): Promise<KitchenStation[]> {
@@ -1013,6 +1022,72 @@ export class LocalDemoAdapter implements RestaurantDataClient {
 
   async submitReview(input: CreateReviewInput): Promise<Review> {
     return this.createReview(input);
+  }
+
+  async listCustomers(restaurantId: string): Promise<Customer[]> {
+    const store = this.readStore();
+    const tenant = this.requireTenant(store, restaurantId);
+    const list = Array.isArray(tenant.customers) ? tenant.customers : [];
+    return clone(list).sort(
+      (a, b) => new Date(b.last_visit_at).getTime() - new Date(a.last_visit_at).getTime()
+    );
+  }
+
+  async captureCustomer(input: CaptureCustomerInput): Promise<void> {
+    const store = this.readStore();
+    const tenant = this.requireTenant(store, input.restaurant_id);
+    if (!Array.isArray(tenant.customers)) tenant.customers = [];
+
+    const normEmail = input.email?.trim().toLowerCase() || null;
+    const normPhone = input.phone?.trim() || null;
+    if (!normEmail && !normPhone) return;
+
+    const nowIso = new Date().toISOString();
+    const spentDelta = Math.max(0, Number(input.spent_delta) || 0);
+
+    const existing = tenant.customers.find(
+      (c) =>
+        (normEmail && c.email?.toLowerCase() === normEmail) ||
+        (normPhone && c.phone === normPhone)
+    );
+
+    if (existing) {
+      if (input.name.trim()) existing.name = input.name.trim();
+      if (normEmail) existing.email = normEmail;
+      if (normPhone) existing.phone = normPhone;
+      existing.marketing_opt_in = input.marketing_opt_in;
+      if (spentDelta > 0) {
+        existing.total_spent = Number((existing.total_spent + spentDelta).toFixed(2));
+      } else {
+        existing.visit_count += 1;
+      }
+      existing.last_visit_at = nowIso;
+    } else {
+      tenant.customers.unshift({
+        id: generateId(),
+        restaurant_id: input.restaurant_id,
+        name: input.name.trim() || "Guest",
+        email: normEmail,
+        phone: normPhone,
+        marketing_opt_in: input.marketing_opt_in,
+        visit_count: 1,
+        total_spent: spentDelta,
+        last_visit_at: nowIso,
+        created_at: nowIso,
+      });
+    }
+
+    this.writeStore(store);
+    this.broadcast(input.restaurant_id, "customers", "UPDATE");
+  }
+
+  async deleteCustomer(restaurantId: string, customerId: string): Promise<void> {
+    const store = this.readStore();
+    const tenant = this.requireTenant(store, restaurantId);
+    if (!Array.isArray(tenant.customers)) tenant.customers = [];
+    tenant.customers = tenant.customers.filter((c) => c.id !== customerId);
+    this.writeStore(store);
+    this.broadcast(restaurantId, "customers", "DELETE", customerId);
   }
 
   async listGameSessions(restaurantId: string): Promise<GameSession[]> {
