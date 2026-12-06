@@ -9,6 +9,7 @@ import {
   ChefHat,
   Flame,
   KeyRound,
+  LayoutGrid,
   Mail,
   Shield,
   Sparkles,
@@ -16,13 +17,6 @@ import {
   UtensilsCrossed,
 } from "lucide-react";
 import { getRoleHomePath, useAuth } from "@/lib/auth";
-import type { MemberRole } from "@/lib/types";
-
-const ROLES: Array<{ value: MemberRole; label: string; desc: string }> = [
-  { value: "owner", label: "Owner", desc: "Full billing, menu & floor control" },
-  { value: "staff", label: "Staff", desc: "Floor tables, waiter calls & POS" },
-  { value: "kitchen", label: "Kitchen", desc: "Station KDS & ticket prep" },
-];
 
 function AuthFormContent() {
   const router = useRouter();
@@ -36,7 +30,6 @@ function AuthFormContent() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<MemberRole>("owner");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -46,12 +39,12 @@ function AuthFormContent() {
     setSubmitting(true);
     try {
       if (tab === "signup") {
-        await signUp({ name, email, password, role });
+        // Public Sign Up always creates a Restaurant Owner account
+        await signUp({ name, email, password, role: "owner" });
         router.push(nextUrl || "/onboarding");
       } else {
         const loggedIn = await signIn({ email, password });
         const roleHome = getRoleHomePath(loggedIn.role, loggedIn.restaurantSlug);
-        // Only honor ?next if it doesn't cross into a disallowed role area
         const nextAllowed =
           nextUrl &&
           !(loggedIn.role !== "owner" && nextUrl.includes("/admin")) &&
@@ -129,15 +122,54 @@ function AuthFormContent() {
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
-              Start Free Trial
+              Owner Sign Up
             </button>
           </div>
 
-          <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4">
+          {/* Role-Aware Explanation Box */}
+          {tab === "signin" ? (
+            <div className="mt-5 rounded-2xl border border-surface-border bg-surface-canvas p-3.5 text-xs">
+              <p className="font-bold text-ink-primary">
+                One Sign In for Owners, Staff &amp; Kitchen
+              </p>
+              <p className="mt-1 text-[11px] text-ink-secondary">
+                Sign in with your email &amp; password — TableOS automatically routes you
+                to your assigned workspace:
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px] font-bold">
+                <span className="inline-flex items-center gap-1 rounded-lg bg-brand-accent-soft px-2 py-1 text-brand-accent">
+                  <Shield className="h-3 w-3" />
+                  Owner → /admin
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-500/15 px-2 py-1 text-blue-600">
+                  <LayoutGrid className="h-3 w-3" />
+                  Staff → /staff
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-amber-600">
+                  <ChefHat className="h-3 w-3" />
+                  Kitchen → /kitchen
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-5 rounded-2xl border border-brand-accent/30 bg-brand-accent-soft/50 p-3.5 text-xs">
+              <p className="flex items-center gap-1.5 font-bold text-ink-primary">
+                <Shield className="h-3.5 w-3.5 text-brand-accent" />
+                Create a New Restaurant Owner Account
+              </p>
+              <p className="mt-1 text-[11px] text-ink-secondary">
+                Launch your restaurant workspace in 3 steps. Staff &amp; Kitchen email
+                logins are created inside your Owner Console under{" "}
+                <strong className="text-ink-primary">Team &amp; PINs</strong>.
+              </p>
+            </div>
+          )}
+
+          <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
             {tab === "signup" && (
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-ink-secondary">
-                  Full Name
+                  Owner Full Name
                 </label>
                 <div className="relative">
                   <User className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-ink-muted" />
@@ -164,7 +196,7 @@ function AuthFormContent() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="owner@restaurant.com"
+                  placeholder="you@restaurant.com"
                   className="w-full rounded-xl border border-surface-border bg-surface-canvas py-2.5 pl-10 pr-4 text-sm outline-none focus:border-brand-accent"
                 />
               </div>
@@ -188,40 +220,6 @@ function AuthFormContent() {
               </div>
             </div>
 
-            {/* Role Selector (Signup only; Sign-In routes authoritatively by account role) */}
-            {tab === "signup" ? (
-              <div>
-                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
-                  <Shield className="h-3.5 w-3.5 text-brand-accent" />
-                  Workspace Role
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {ROLES.map((r) => (
-                    <button
-                      key={r.value}
-                      type="button"
-                      onClick={() => setRole(r.value)}
-                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
-                        role === r.value
-                          ? "border-brand-accent bg-brand-accent-soft"
-                          : "border-surface-border bg-surface-canvas hover:border-ink-muted"
-                      }`}
-                    >
-                      <p className="text-xs font-bold text-ink-primary">{r.label}</p>
-                      <p className="mt-0.5 line-clamp-1 text-[10px] text-ink-secondary">
-                        {r.desc}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <p className="rounded-xl bg-surface-canvas px-3 py-2 text-[11px] text-ink-secondary">
-                Owners, Staff, and Kitchen members are automatically routed to their
-                assigned console upon sign-in.
-              </p>
-            )}
-
             {error && (
               <div className="rounded-xl border border-status-alert/30 bg-status-alert/10 px-3.5 py-2.5 text-xs font-medium text-status-alert">
                 {error}
@@ -237,8 +235,8 @@ function AuthFormContent() {
               {submitting
                 ? "Please wait..."
                 : tab === "signup"
-                  ? "Create Account & Launch Wizard"
-                  : "Sign In to Console"}
+                  ? "Create Owner Account & Launch Wizard"
+                  : "Sign In to My Workspace"}
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>

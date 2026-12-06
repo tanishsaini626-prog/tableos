@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Mail, Phone, Sparkles, User } from "lucide-react";
+import { LogIn, Mail, Phone, Sparkles, User, X } from "lucide-react";
 
 export interface GuestProfile {
   name: string;
@@ -26,7 +26,7 @@ export function GuestIdentityModal({
   restaurantName,
   tableLabel,
   initialProfile,
-  canDismiss = false,
+  canDismiss = true,
   onClose,
   onConfirm,
 }: GuestIdentityModalProps) {
@@ -47,6 +47,15 @@ export function GuestIdentityModal({
     setError(null);
   }, [open, initialProfile]);
 
+  useEffect(() => {
+    if (!open || !canDismiss || !onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, canDismiss, onClose]);
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const cleanedName = name.trim();
@@ -59,7 +68,7 @@ export function GuestIdentityModal({
     }
 
     if (!cleanedEmail && !cleanedPhone) {
-      setError("Please enter your email or phone number to join the table.");
+      setError("Please enter your email or phone number to sign in.");
       return;
     }
 
@@ -76,6 +85,8 @@ export function GuestIdentityModal({
       marketingOptIn,
     });
   };
+
+  const isEditing = Boolean(initialProfile?.name);
 
   return (
     <AnimatePresence>
@@ -94,16 +105,32 @@ export function GuestIdentityModal({
           >
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-surface-border sm:hidden" />
 
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-brand-accent">
-              <Sparkles className="h-3.5 w-3.5" />
-              Welcome to {restaurantName}
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-brand-accent">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Guest Sign In · {restaurantName}
+                </div>
+                <h2 className="mt-1 text-xl font-extrabold text-ink-primary">
+                  {isEditing ? "Edit or Switch Guest" : `Sign In to ${tableLabel}`}
+                </h2>
+              </div>
+
+              {canDismiss && onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl p-1.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
+                  aria-label="Close"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
             </div>
-            <h2 className="mt-1.5 text-xl font-extrabold text-ink-primary">
-              Join {tableLabel} &amp; Order
-            </h2>
+
             <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-              No password needed — share your name and email or phone so your table shares
-              one live cart, digital receipts, and dining perks.
+              No password required — enter your name and email or phone so we recognize
+              returning visits, share a live table cart, and send receipts.
             </p>
 
             <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
@@ -183,13 +210,25 @@ export function GuestIdentityModal({
                 </p>
               )}
 
-              <button
-                type="submit"
-                className="w-full rounded-2xl py-3.5 text-sm font-bold text-white shadow-glow-orange transition hover:opacity-95"
-                style={{ backgroundColor: "var(--brand-accent)" }}
-              >
-                Join {tableLabel} &amp; Browse Menu
-              </button>
+              <div className="flex items-center gap-2 pt-1">
+                {canDismiss && onClose && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-2xl border border-surface-border bg-surface-canvas px-4 py-3.5 text-xs font-bold text-ink-secondary hover:text-ink-primary"
+                  >
+                    Browse Only
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-bold text-white shadow-glow-orange transition hover:opacity-95"
+                  style={{ backgroundColor: "var(--brand-accent)" }}
+                >
+                  <LogIn className="h-4 w-4" />
+                  {isEditing ? "Save Guest Profile" : `Sign In & Join ${tableLabel}`}
+                </button>
+              </div>
             </form>
           </motion.div>
         </div>

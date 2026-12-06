@@ -6,13 +6,20 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   BellRing,
   CheckCircle2,
+  ChevronDown,
   Clock,
+  Edit3,
   Flame,
   Leaf,
+  LogIn,
+  LogOut,
+  Mail,
+  Phone,
   Plus,
   Receipt,
   Search,
   Sparkles,
+  User,
   UtensilsCrossed,
   X,
 } from "lucide-react";
@@ -124,6 +131,7 @@ export default function GuestTablePage({
   // Guest profile persisted in localStorage per restaurant + sessionStorage per table
   const [guestProfile, setGuestProfile] = useState<GuestProfile | null>(null);
   const [identityPromptOpen, setIdentityPromptOpen] = useState(false);
+  const [guestMenuOpen, setGuestMenuOpen] = useState(false);
   const guestName = guestProfile?.name ?? "";
 
   // View & filter state
@@ -271,6 +279,7 @@ export default function GuestTablePage({
   const handleConfirmGuest = (profile: GuestProfile) => {
     setGuestProfile(profile);
     setIdentityPromptOpen(false);
+    setGuestMenuOpen(false);
     if (typeof window !== "undefined") {
       window.localStorage.setItem(
         `tableos:guest-profile:${restaurant.id}`,
@@ -281,6 +290,7 @@ export default function GuestTablePage({
         profile.name
       );
     }
+    showFeedback(`Signed in as ${profile.name.split(" ")[0]} ✓`);
     void client
       .captureCustomer({
         restaurant_id: restaurant.id,
@@ -290,6 +300,16 @@ export default function GuestTablePage({
         marketing_opt_in: profile.marketingOptIn,
       })
       .catch(() => {});
+  };
+
+  const handleGuestSignOut = () => {
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(`tableos:guest-profile:${restaurant.id}`);
+      window.sessionStorage.removeItem(`tableos:guest:${restaurant.id}:${table.id}`);
+    }
+    setGuestProfile(null);
+    setGuestMenuOpen(false);
+    showFeedback("Signed out ✓");
   };
 
   const handleQuickAdd = (dish: MenuItem) => {
@@ -333,6 +353,10 @@ export default function GuestTablePage({
 
   const handlePlaceOrder = async () => {
     if (cart.items.length === 0) return;
+    if (!guestProfile) {
+      setIdentityPromptOpen(true);
+      return;
+    }
     await client.placeOrder({
       restaurant_id: restaurant.id,
       table_id: table.id,
@@ -475,26 +499,111 @@ export default function GuestTablePage({
               </div>
             </div>
 
-            {/* Guest Initial + Call Waiter */}
-            <div className="flex items-center gap-2">
+            {/* Call Waiter + Guest Profile / Sign In */}
+            <div className="relative flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void handleCallWaiter()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-surface-border bg-surface-canvas px-2.5 py-1.5 text-[11px] font-bold text-ink-primary transition hover:border-brand-accent"
+                className="inline-flex items-center gap-1 rounded-xl border border-surface-border bg-surface-canvas px-2.5 py-1.5 text-[11px] font-bold text-ink-primary transition hover:border-brand-accent"
               >
                 <BellRing className="h-3.5 w-3.5 text-brand-accent" />
-                Call Waiter
+                Waiter
               </button>
 
-              <button
-                type="button"
-                onClick={() => setIdentityPromptOpen(true)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-extrabold text-white shadow-xs"
-                style={{ backgroundColor: "var(--brand-accent)" }}
-                title="Switch guest name"
-              >
-                {(guestName || "?").charAt(0).toUpperCase()}
-              </button>
+              {guestProfile ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setGuestMenuOpen((o) => !o)}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow-xs transition hover:opacity-95"
+                    style={{ backgroundColor: "var(--brand-accent)" }}
+                    title="Guest profile & sign out"
+                  >
+                    <User className="h-3.5 w-3.5" />
+                    <span className="max-w-[72px] truncate">
+                      {guestProfile.name.split(" ")[0]}
+                    </span>
+                    <ChevronDown className="h-3 w-3 opacity-85" />
+                  </button>
+
+                  {/* Guest Profile Popover */}
+                  <AnimatePresence>
+                    {guestMenuOpen && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-30"
+                          onClick={() => setGuestMenuOpen(false)}
+                        />
+                        <motion.div
+                          initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                          className="absolute right-0 top-11 z-40 w-64 rounded-2xl border border-surface-border bg-surface-card p-3.5 shadow-2xl"
+                        >
+                          <div className="border-b border-surface-border pb-2.5">
+                            <p className="text-xs font-extrabold text-ink-primary">
+                              {guestProfile.name}
+                            </p>
+                            {guestProfile.email && (
+                              <p className="mt-1 flex items-center gap-1.5 truncate text-[11px] text-ink-secondary">
+                                <Mail className="h-3 w-3 shrink-0 text-ink-muted" />
+                                {guestProfile.email}
+                              </p>
+                            )}
+                            {guestProfile.phone && (
+                              <p className="mt-0.5 flex items-center gap-1.5 truncate tabular-mono text-[11px] text-ink-secondary">
+                                <Phone className="h-3 w-3 shrink-0 text-ink-muted" />
+                                {guestProfile.phone}
+                              </p>
+                            )}
+                            <span
+                              className={`mt-2 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                guestProfile.marketingOptIn
+                                  ? "bg-status-live/15 text-status-live"
+                                  : "bg-surface-muted text-ink-muted"
+                              }`}
+                            >
+                              Offers: {guestProfile.marketingOptIn ? "Opted In" : "Off"}
+                            </span>
+                          </div>
+
+                          <div className="mt-2.5 space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGuestMenuOpen(false);
+                                setIdentityPromptOpen(true);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-ink-primary hover:bg-surface-muted"
+                            >
+                              <Edit3 className="h-3.5 w-3.5 text-brand-accent" />
+                              Edit / Switch Guest
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleGuestSignOut}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-status-alert hover:bg-status-alert/10"
+                            >
+                              <LogOut className="h-3.5 w-3.5" />
+                              Sign Out
+                            </button>
+                          </div>
+                        </motion.div>
+                      </>
+                    )}
+                  </AnimatePresence>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIdentityPromptOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold text-white shadow-xs transition hover:opacity-95"
+                  style={{ backgroundColor: "var(--brand-accent)" }}
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Sign In
+                </button>
+              )}
             </div>
           </div>
 
@@ -811,7 +920,7 @@ export default function GuestTablePage({
         restaurantName={restaurant.name}
         tableLabel={table.label}
         initialProfile={guestProfile ?? undefined}
-        canDismiss={Boolean(guestProfile)}
+        canDismiss
         onClose={() => setIdentityPromptOpen(false)}
         onConfirm={handleConfirmGuest}
       />

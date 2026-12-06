@@ -15,9 +15,11 @@ import {
   DoorOpen,
   Flame,
   KeyRound,
+  LogOut,
   Printer,
   RotateCcw,
   Settings,
+  UserCheck,
   Utensils,
   Volume2,
   VolumeX,
@@ -46,7 +48,7 @@ function StaffDashboardContent({ slug }: { slug: string }) {
   const searchParams = useSearchParams();
   const isEmbedded = searchParams.get("embed") === "1";
 
-  const { user, mode: authMode } = useAuth();
+  const { user, mode: authMode, signOut } = useAuth();
   const { snapshot, loading, error, client, refresh } = useTenantSnapshot(slug);
 
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
@@ -56,6 +58,7 @@ function StaffDashboardContent({ slug }: { slug: string }) {
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => !isEmbedded);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinOperator, setPinOperator] = useState<RestaurantMember | null>(null);
+  const [signedOutLocked, setSignedOutLocked] = useState(false);
   const [printBillOpen, setPrintBillOpen] = useState(false);
 
   const prevPendingOrderIdsRef = useRef<Set<string> | null>(null);
@@ -127,6 +130,15 @@ function StaffDashboardContent({ slug }: { slug: string }) {
     return map;
   }, [snapshot]);
 
+  const handleStaffSignOut = async () => {
+    setPinOperator(null);
+    if (user) {
+      await signOut();
+    }
+    setSignedOutLocked(true);
+    setPinModalOpen(true);
+  };
+
   // Strict role separation: Kitchen users cannot access Staff Floor
   if (!isEmbedded && user && user.role === "kitchen" && !pinOperator) {
     return (
@@ -138,24 +150,38 @@ function StaffDashboardContent({ slug }: { slug: string }) {
             Your account is assigned to the Kitchen Display System and cannot operate the
             Staff Floor console.
           </p>
-          <Link
-            href={`/${slug}/kitchen`}
-            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-[#F25C2A] px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange"
-          >
-            Go to Kitchen Display
-            <ArrowRight className="h-4 w-4" />
-          </Link>
+          <div className="mt-5 flex flex-col gap-2">
+            <Link
+              href={`/${slug}/kitchen`}
+              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F25C2A] px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange"
+            >
+              Go to Kitchen Display
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+            <button
+              type="button"
+              onClick={() => void handleStaffSignOut()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[#26262C] bg-[#0D0D0F] px-4 py-2 text-xs font-semibold text-[#A1A1AA] hover:text-[#F5F5F7]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
-  // Guard in live Supabase mode when not embedded and not unlocked via PIN
-  const needsLivePinUnlock =
-    authMode === "supabase" &&
+  // Require Staff Sign In / PIN when locked after Sign Out, or in live Supabase mode without authorized session
+  const needsStationUnlock =
     !isEmbedded &&
-    !pinOperator &&
-    (!user || (user.role !== "owner" && user.role !== "staff"));
+    (signedOutLocked ||
+      (authMode === "supabase" &&
+        !pinOperator &&
+        (!user || (user.role !== "owner" && user.role !== "staff"))));
+
+  const activeOperatorName = pinOperator?.name ?? user?.name ?? "Demo Staff";
+  const activeOperatorRole = (pinOperator?.role ?? user?.role ?? "staff").toUpperCase();
 
   if (loading || !snapshot) {
     return (
@@ -340,14 +366,28 @@ function StaffDashboardContent({ slug }: { slug: string }) {
 
             {!isEmbedded && (
               <>
+                {/* Active Operator Badge + Switch PIN + Sign Out */}
                 <button
                   type="button"
                   onClick={() => setPinModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 font-semibold text-[#A1A1AA] hover:border-[#F25C2A] hover:text-[#F5F5F7]"
-                  title="Switch operator with 4-digit tablet PIN"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 font-semibold text-[#F5F5F7] hover:border-[#F25C2A]"
+                  title="Switch operator via Email or 4-digit PIN"
                 >
-                  <KeyRound className="h-3.5 w-3.5 text-[#F25C2A]" />
-                  {pinOperator ? pinOperator.name : "PIN Unlock"}
+                  <UserCheck className="h-3.5 w-3.5 text-[#22C55E]" />
+                  <span>{activeOperatorName}</span>
+                  <span className="rounded bg-[#F25C2A]/20 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wider text-[#F25C2A]">
+                    {activeOperatorRole}
+                  </span>
+                  <KeyRound className="ml-0.5 h-3 w-3 text-[#71717A]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStaffSignOut()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 font-semibold text-[#A1A1AA] hover:border-[#EF4444]/60 hover:text-[#EF4444]"
+                  title="Sign out and lock Staff tablet"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign Out
                 </button>
                 <Link
                   href={`/${slug}/kitchen`}
@@ -356,13 +396,15 @@ function StaffDashboardContent({ slug }: { slug: string }) {
                   <ChefHat className="h-3.5 w-3.5 text-[#F25C2A]" />
                   KDS
                 </Link>
-                <Link
-                  href={`/${slug}/admin`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 font-semibold text-[#A1A1AA] hover:text-[#F5F5F7]"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Admin
-                </Link>
+                {activeOperatorRole === "OWNER" && (
+                  <Link
+                    href={`/${slug}/admin`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 font-semibold text-[#A1A1AA] hover:text-[#F5F5F7]"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    Admin
+                  </Link>
+                )}
               </>
             )}
           </div>
@@ -843,19 +885,20 @@ function StaffDashboardContent({ slug }: { slug: string }) {
         />
       )}
 
-      {/* Shared Tablet 4-Digit PIN Unlock */}
+      {/* Shared Tablet Email Sign In & 4-Digit PIN Unlock */}
       <PinUnlockOverlay
-        open={needsLivePinUnlock || pinModalOpen}
+        open={needsStationUnlock || pinModalOpen}
         restaurantName={restaurant.name}
         stationLabel="Staff Floor"
         allowedRoles={["owner", "staff"]}
-        canDismiss={!needsLivePinUnlock}
+        canDismiss={!needsStationUnlock}
         onClose={() => setPinModalOpen(false)}
         onVerifyPin={(code) =>
           client.verifyMemberPin(restaurant.id, code, ["owner", "staff"])
         }
-        onUnlocked={(member) => {
-          setPinOperator(member);
+        onUnlocked={(member, via) => {
+          setPinOperator(via === "pin" ? member : null);
+          setSignedOutLocked(false);
           setPinModalOpen(false);
         }}
       />

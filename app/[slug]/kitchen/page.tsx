@@ -16,7 +16,9 @@ import {
   History,
   KeyRound,
   LayoutGrid,
+  LogOut,
   Printer,
+  UserCheck,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -49,7 +51,7 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
   const searchParams = useSearchParams();
   const isEmbedded = searchParams.get("embed") === "1";
 
-  const { user, mode: authMode } = useAuth();
+  const { user, mode: authMode, signOut } = useAuth();
   const { snapshot, loading, error, client, refresh } = useTenantSnapshot(slug);
 
   const [selectedStationId, setSelectedStationId] = useState<string>("all");
@@ -59,6 +61,7 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
   const [recentOpen, setRecentOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinOperator, setPinOperator] = useState<RestaurantMember | null>(null);
+  const [signedOutLocked, setSignedOutLocked] = useState(false);
   const [printKotTicket, setPrintKotTicket] = useState<StationTicket | null>(null);
 
   // Optimistic states for instant kitchen response
@@ -176,6 +179,15 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
     });
   };
 
+  const handleKitchenSignOut = async () => {
+    setPinOperator(null);
+    if (user) {
+      await signOut();
+    }
+    setSignedOutLocked(true);
+    setPinModalOpen(true);
+  };
+
   // Strict role separation: Staff users cannot access Kitchen KDS
   if (!isEmbedded && user && user.role === "staff" && !pinOperator) {
     return (
@@ -187,22 +199,36 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
             Your account is assigned to the Staff Floor console and cannot operate the
             Kitchen Display System.
           </p>
-          <Link
-            href={`/${slug}/staff`}
-            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-[#F25C2A] px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange"
-          >
-            Go to Staff Floor Map →
-          </Link>
+          <div className="mt-5 flex flex-col gap-2">
+            <Link
+              href={`/${slug}/staff`}
+              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F25C2A] px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange"
+            >
+              Go to Staff Floor Map →
+            </Link>
+            <button
+              type="button"
+              onClick={() => void handleKitchenSignOut()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[#26262C] bg-[#0D0D0F] px-4 py-2 text-xs font-semibold text-[#A1A1AA] hover:text-[#F5F5F7]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
-  const needsLivePinUnlock =
-    authMode === "supabase" &&
+  const needsStationUnlock =
     !isEmbedded &&
-    !pinOperator &&
-    (!user || (user.role !== "owner" && user.role !== "kitchen"));
+    (signedOutLocked ||
+      (authMode === "supabase" &&
+        !pinOperator &&
+        (!user || (user.role !== "owner" && user.role !== "kitchen"))));
+
+  const activeOperatorName = pinOperator?.name ?? user?.name ?? "Demo Chef";
+  const activeOperatorRole = (pinOperator?.role ?? user?.role ?? "kitchen").toUpperCase();
 
   if (loading || !snapshot) {
     return (
@@ -375,18 +401,34 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
                 <button
                   type="button"
                   onClick={() => setPinModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 text-xs font-semibold text-[#A1A1AA] hover:border-[#F25C2A] hover:text-[#F5F5F7]"
-                >
-                  <KeyRound className="h-3.5 w-3.5 text-[#F25C2A]" />
-                  {pinOperator ? pinOperator.name : "PIN Unlock"}
-                </button>
-                <Link
-                  href={`/${slug}/staff`}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 text-xs font-semibold text-[#F5F5F7] hover:border-[#F25C2A]"
+                  title="Switch kitchen operator via Email or 4-digit PIN"
                 >
-                  <LayoutGrid className="h-3.5 w-3.5 text-[#F25C2A]" />
-                  Floor Map
-                </Link>
+                  <UserCheck className="h-3.5 w-3.5 text-[#22C55E]" />
+                  <span>{activeOperatorName}</span>
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wider text-amber-400">
+                    {activeOperatorRole}
+                  </span>
+                  <KeyRound className="ml-0.5 h-3 w-3 text-[#71717A]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleKitchenSignOut()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 text-xs font-semibold text-[#A1A1AA] hover:border-[#EF4444]/60 hover:text-[#EF4444]"
+                  title="Sign out and lock Kitchen KDS"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign Out
+                </button>
+                {activeOperatorRole === "OWNER" && (
+                  <Link
+                    href={`/${slug}/staff`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#26262C] bg-[#0D0D0F] px-3 py-1.5 text-xs font-semibold text-[#F5F5F7] hover:border-[#F25C2A]"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5 text-[#F25C2A]" />
+                    Floor Map
+                  </Link>
+                )}
               </>
             )}
           </div>
@@ -667,19 +709,20 @@ function KitchenDisplayContent({ slug }: { slug: string }) {
         />
       )}
 
-      {/* Shared Tablet 4-Digit PIN Unlock */}
+      {/* Shared Tablet Email Sign In & 4-Digit PIN Unlock */}
       <PinUnlockOverlay
-        open={needsLivePinUnlock || pinModalOpen}
+        open={needsStationUnlock || pinModalOpen}
         restaurantName={restaurant.name}
         stationLabel="Kitchen KDS"
         allowedRoles={["owner", "kitchen"]}
-        canDismiss={!needsLivePinUnlock}
+        canDismiss={!needsStationUnlock}
         onClose={() => setPinModalOpen(false)}
         onVerifyPin={(code) =>
           client.verifyMemberPin(restaurant.id, code, ["owner", "kitchen"])
         }
-        onUnlocked={(member) => {
-          setPinOperator(member);
+        onUnlocked={(member, via) => {
+          setPinOperator(via === "pin" ? member : null);
+          setSignedOutLocked(false);
           setPinModalOpen(false);
         }}
       />
