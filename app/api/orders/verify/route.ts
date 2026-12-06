@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
+import type { Order } from "@/lib/types";
 
 interface VerifyOrderPaymentRequest {
   restaurantId: string;
@@ -33,16 +34,18 @@ function verifyRazorpayPaymentSignature(
   return crypto.timingSafeEqual(sigBuf, expBuf);
 }
 
-async function persistPaidOrderInSupabase(input: VerifyOrderPaymentRequest): Promise<boolean> {
+async function persistPaidOrderInSupabase(
+  input: VerifyOrderPaymentRequest
+): Promise<{ persisted: boolean; order: Order | null }> {
   const admin = getSupabaseAdminClient();
-  if (!admin) return false;
+  if (!admin) return { persisted: false, order: null };
 
   // Idempotency check: verify order exists for this restaurant and compute authoritative total
   const [restRes, orderRes] = await Promise.all([
     admin.from("restaurants").select("tax_rate").eq("id", input.restaurantId).maybeSingle(),
     admin
       .from("orders")
-      .select("id, status, subtotal, tax_amount")
+      .select("*")
       .eq("restaurant_id", input.restaurantId)
       .eq("id", input.orderId)
       .maybeSingle(),
@@ -53,15 +56,18 @@ async function persistPaidOrderInSupabase(input: VerifyOrderPaymentRequest): Pro
     throw new Error("Order not found for this restaurant.");
   }
 
-  if (orderRes.data.status !== "paid") {
-    const subtotal = Number(orderRes.data.subtotal);
+  let finalOrder = orderRes.data as Order;
+
+  // Idempotent update: if already paid, return existing order with HTTP 200
+  if (finalOrder.status !== "paid") {
+    const subtotal = Number(finalOrder.subtotal);
     const taxAmount =
-      Number(orderRes.data.tax_amount) ||
+      Number(finalOrder.tax_amount) ||
       Number((subtotal * (Number(restRes.data?.tax_rate) || 0)).toFixed(2));
     const safeTip = Number(Math.max(0, Number(input.tipAmount) || 0).toFixed(2));
     const authoritativeTotal = Number((subtotal + taxAmount + safeTip).toFixed(2));
 
-    const { error: orderErr } = await admin
+    const { data: updatedOrder, error: orderErr } = await admin
       .from("orders")
       .update({
         status: "paid",
@@ -70,12 +76,16 @@ async function persistPaidOrderInSupabase(input: VerifyOrderPaymentRequest): Pro
         total_amount: authoritativeTotal,
       })
       .eq("restaurant_id", input.restaurantId)
-      .eq("id", input.orderId);
+      .eq("id", input.orderId)
+      .select("*")
+      .single();
 
     if (orderErr) throw orderErr;
+    finalOrder = updatedOrder as Order;
   }
 
-  if (input.tableId) {
+  const targetTableId = input.tableId || finalOrder.table_id;
+  if (targetTableId) {
     await admin
       .from("floor_tables")
       .update({
@@ -84,10 +94,10 @@ async function persistPaidOrderInSupabase(input: VerifyOrderPaymentRequest): Pro
         waiter_called_at: null,
       })
       .eq("restaurant_id", input.restaurantId)
-      .eq("id", input.tableId);
+      .eq("id", targetTableId);
   }
 
-  return true;
+  return { persisted: true, order: finalOrder };
 }
 
 export async function POST(request: Request) {
@@ -169,7 +179,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const persisted = await persistPaidOrderInSupabase({
+    const { persisted, order } = await persistPaidOrderInSupabase({
       restaurantId,
       orderId,
       tableId: body.tableId,
@@ -181,9 +191,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       verified: true,
-      mode: provider === "demo" ? "demo" : "live",
+      paid: persisted,
       persisted,
+      mode: provider === "demo" ? "demo" : "live",
       orderId,
+      order,
     });
   } catch (err) {
     return NextResponse.json(

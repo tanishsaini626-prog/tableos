@@ -32,7 +32,7 @@ import {
 } from "@/components/guest/GuestIdentityModal";
 import { LiveOrderTracker } from "@/components/guest/LiveOrderTracker";
 import { useTableCart } from "@/components/guest/types";
-import { formatMoney } from "@/lib/store";
+import { formatMoney, getDataMode } from "@/lib/store";
 import { useTenantSnapshot } from "@/lib/store/use-tenant-snapshot";
 import type { FloorTable, MenuItem, OrderItemSize } from "@/lib/types";
 
@@ -387,15 +387,20 @@ export default function GuestTablePage({
     tipAmount: number;
     totalAmount: number;
     paymentMethod: string;
+    paidOnServer: boolean;
   }) => {
-    await client.payOrder({
-      restaurant_id: restaurant.id,
-      order_id: payload.orderId,
-      table_id: table.id,
-      tip_amount: payload.tipAmount,
-      total_amount: payload.totalAmount,
-      payment_method: payload.paymentMethod,
-    });
+    // In Supabase Production Mode, POST /api/orders/verify already marked the order paid
+    // via service_role. Never issue a redundant anon browser PATCH to `orders` (which RLS blocks).
+    if (!payload.paidOnServer && getDataMode() !== "supabase") {
+      await client.payOrder({
+        restaurant_id: restaurant.id,
+        order_id: payload.orderId,
+        table_id: table.id,
+        tip_amount: payload.tipAmount,
+        total_amount: payload.totalAmount,
+        payment_method: payload.paymentMethod,
+      });
+    }
     if (guestProfile && (guestProfile.email || guestProfile.phone)) {
       void client
         .captureCustomer({

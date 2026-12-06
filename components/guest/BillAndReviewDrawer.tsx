@@ -89,6 +89,7 @@ interface BillAndReviewDrawerProps {
     tipAmount: number;
     totalAmount: number;
     paymentMethod: string;
+    paidOnServer: boolean;
   }) => Promise<void>;
   onRequestCashPayment: (payload: {
     orderId: string;
@@ -123,7 +124,7 @@ export function BillAndReviewDrawer({
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [cashRequested, setCashRequested] = useState(false);
 
-  // Post-payment Receipt & Review state
+  // Post-payment Receipt & Review state (snapshots items so refresh() clearing activeOrder never blanks the receipt)
   const [paidSummary, setPaidSummary] = useState<{
     orderId: string;
     subtotal: number;
@@ -132,6 +133,13 @@ export function BillAndReviewDrawer({
     totalAmount: number;
     paymentMethod: string;
     paidAt: string;
+    items: Array<{
+      id: string;
+      name: string;
+      guestName: string;
+      quantity: number;
+      lineTotal: number;
+    }>;
   } | null>(null);
 
   const [receiptEmail, setReceiptEmail] = useState("");
@@ -178,21 +186,45 @@ export function BillAndReviewDrawer({
     return restaurant.currency === "₹" ? "razorpay" : "stripe";
   };
 
-  const finalizeLocalPaidState = async (orderId: string, methodLabel: string) => {
+  const finalizePaidState = async (
+    orderId: string,
+    methodLabel: string,
+    paidOnServer: boolean,
+    serverOrder?: Partial<Order> | null
+  ) => {
+    const finalSubtotal = Number(serverOrder?.subtotal ?? subtotal);
+    const finalTax = Number(serverOrder?.tax_amount ?? taxAmount);
+    const finalTip = Number(serverOrder?.tip_amount ?? tipAmount);
+    const finalTotal = Number(serverOrder?.total_amount ?? grandTotal);
+
+    const receiptItems = orderItems.map((oi) => {
+      const dish = menuItems.find((m) => m.id === oi.menu_item_id);
+      return {
+        id: oi.id,
+        name: dish?.name ?? "Item",
+        guestName: oi.guest_name,
+        quantity: oi.quantity,
+        lineTotal: oi.unit_price * oi.quantity,
+      };
+    });
+
     await onPayOrder({
       orderId,
-      tipAmount,
-      totalAmount: grandTotal,
+      tipAmount: finalTip,
+      totalAmount: finalTotal,
       paymentMethod: methodLabel,
+      paidOnServer,
     });
+
     setPaidSummary({
       orderId,
-      subtotal,
-      taxAmount,
-      tipAmount,
-      totalAmount: grandTotal,
+      subtotal: finalSubtotal,
+      taxAmount: finalTax,
+      tipAmount: finalTip,
+      totalAmount: finalTotal,
       paymentMethod: methodLabel,
       paidAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      items: receiptItems,
     });
   };
 
@@ -287,12 +319,21 @@ export function BillAndReviewDrawer({
                 .then(async (verifyRes) => {
                   const verifyJson = (await verifyRes.json()) as {
                     verified?: boolean;
+                    paid?: boolean;
+                    persisted?: boolean;
+                    order?: Partial<Order> | null;
                     error?: string;
                   };
                   if (!verifyRes.ok || !verifyJson.verified) {
                     throw new Error(verifyJson.error ?? "Signature verification failed.");
                   }
-                  await finalizeLocalPaidState(order.id, paymentMethod);
+                  const paidOnServer = Boolean(verifyJson.paid || verifyJson.persisted);
+                  await finalizePaidState(
+                    order.id,
+                    paymentMethod,
+                    paidOnServer,
+                    verifyJson.order
+                  );
                   resolve();
                 })
                 .catch(reject);
@@ -326,12 +367,19 @@ export function BillAndReviewDrawer({
           paymentMethod,
         }),
       });
-      const verifyData = (await verifyRes.json()) as { verified?: boolean; error?: string };
+      const verifyData = (await verifyRes.json()) as {
+        verified?: boolean;
+        paid?: boolean;
+        persisted?: boolean;
+        order?: Partial<Order> | null;
+        error?: string;
+      };
       if (!verifyRes.ok || !verifyData.verified) {
         throw new Error(verifyData.error ?? "Payment verification failed.");
       }
 
-      await finalizeLocalPaidState(order.id, paymentMethod);
+      const paidOnServer = Boolean(verifyData.paid || verifyData.persisted);
+      await finalizePaidState(order.id, paymentMethod, paidOnServer, verifyData.order);
     } catch (err) {
       setPaymentError(err instanceof Error ? err.message : "Payment failed. Please retry.");
     } finally {
@@ -366,15 +414,12 @@ export function BillAndReviewDrawer({
             brandColor: restaurant.brand_color,
             currency: restaurant.currency,
             tableLabel: table.label,
-            items: orderItems.map((oi) => {
-              const dish = menuItems.find((m) => m.id === oi.menu_item_id);
-              return {
-                name: dish?.name ?? "Dish",
-                guestName: oi.guest_name,
-                quantity: oi.quantity,
-                lineTotal: oi.unit_price * oi.quantity,
-              };
-            }),
+            items: paidSummary.items.map((item) => ({
+              name: item.name,
+              guestName: item.guestName,
+              quantity: item.quantity,
+              lineTotal: item.lineTotal,
+            })),
             subtotal: paidSummary.subtotal,
             taxAmount: paidSummary.taxAmount,
             tipAmount: paidSummary.tipAmount,
@@ -467,19 +512,16 @@ export function BillAndReviewDrawer({
                   </div>
 
                   <div className="space-y-1.5 border-b border-dashed border-surface-border py-3">
-                    {orderItems.map((oi) => {
-                      const dish = menuItems.find((m) => m.id === oi.menu_item_id);
-                      return (
-                        <div key={oi.id} className="flex justify-between">
-                          <span className="truncate pr-2">
-                            {oi.quantity}× {dish?.name ?? "Item"} ({oi.guest_name})
-                          </span>
-                          <span className="tabular-mono">
-                            {formatMoney(oi.unit_price * oi.quantity, restaurant.currency)}
-                          </span>
-                        </div>
-                      );
-                    })}
+                    {paidSummary.items.map((item) => (
+                      <div key={item.id} className="flex justify-between">
+                        <span className="truncate pr-2">
+                          {item.quantity}× {item.name} ({item.guestName})
+                        </span>
+                        <span className="tabular-mono">
+                          {formatMoney(item.lineTotal, restaurant.currency)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
 
                   <div className="space-y-1 pt-3">
