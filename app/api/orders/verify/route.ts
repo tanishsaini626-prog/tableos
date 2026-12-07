@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
+import { resolveGuestRazorpayCredentials } from "@/lib/payment-config";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 import type { Order } from "@/lib/types";
 
@@ -16,6 +17,12 @@ interface VerifyOrderPaymentRequest {
   razorpay_signature?: string;
   stripe_session_id?: string;
 }
+
+const NOT_CONFIGURED_PAYLOAD = {
+  code: "RESTAURANT_PAYMENTS_NOT_CONFIGURED",
+  error:
+    "Online payments are not enabled for this restaurant yet. Please choose Cash at Table.",
+} as const;
 
 function verifyRazorpayPaymentSignature(
   razorpayOrderId: string,
@@ -119,10 +126,22 @@ export async function POST(request: Request) {
       );
     }
 
-    // 1. Verify Razorpay HMAC-SHA256 signature when live secret is present
+    const admin = getSupabaseAdminClient();
+
+    // Never allow forged "demo" provider verification in Supabase Production Mode
+    if (admin && provider === "demo") {
+      return NextResponse.json(NOT_CONFIGURED_PAYLOAD, { status: 400 });
+    }
+
+    // 1. Verify Razorpay HMAC-SHA256 signature using the restaurant's own decrypted key secret
     if (provider === "razorpay") {
-      const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim();
-      if (rzpSecret) {
+      const rzpConfig = await resolveGuestRazorpayCredentials(restaurantId);
+
+      if (rzpConfig.status === "unconfigured") {
+        return NextResponse.json(NOT_CONFIGURED_PAYLOAD, { status: 400 });
+      }
+
+      if (rzpConfig.status === "ready") {
         if (
           !body.razorpay_order_id ||
           !body.razorpay_payment_id ||
@@ -137,7 +156,7 @@ export async function POST(request: Request) {
           body.razorpay_order_id,
           body.razorpay_payment_id,
           body.razorpay_signature,
-          rzpSecret
+          rzpConfig.keySecret
         );
         if (!ok) {
           return NextResponse.json(
@@ -151,6 +170,9 @@ export async function POST(request: Request) {
     // 2. Verify Stripe Checkout Session status when live secret is present
     if (provider === "stripe") {
       const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
+      if (admin && !stripeKey) {
+        return NextResponse.json(NOT_CONFIGURED_PAYLOAD, { status: 400 });
+      }
       if (stripeKey) {
         if (!body.stripe_session_id) {
           return NextResponse.json(

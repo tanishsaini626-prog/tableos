@@ -6,15 +6,20 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChefHat,
+  CreditCard,
   Edit3,
+  KeyRound,
   Lock,
   Plus,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  Unplug,
   Wifi,
 } from "lucide-react";
 import { useToast } from "@/components/ui/ToastProvider";
+import { getAuthHeaders } from "@/lib/auth/client-token";
 import { canAddKitchenStation, hasFeature, PLAN_DEFINITIONS } from "@/lib/plans";
 import { useTenantSnapshot } from "@/lib/store/use-tenant-snapshot";
 import type { EnabledFeatures } from "@/lib/types";
@@ -53,6 +58,19 @@ export default function AdminSettingsPage({
   const [editingStationId, setEditingStationId] = useState<string | null>(null);
   const [editingStationName, setEditingStationName] = useState("");
 
+  // Per-restaurant BYOK Razorpay payment config state
+  const [paymentConfigLoading, setPaymentConfigLoading] = useState(false);
+  const [paymentConfigured, setPaymentConfigured] = useState(false);
+  const [onlinePaymentsEnabled, setOnlinePaymentsEnabled] = useState(false);
+  const [razorpayKeyId, setRazorpayKeyId] = useState("");
+  const [razorpayKeySecret, setRazorpayKeySecret] = useState("");
+  const [maskedSecret, setMaskedSecret] = useState<string | null>(null);
+  const [keyMode, setKeyMode] = useState<"test" | "live" | null>(null);
+  const [savingPaymentConfig, setSavingPaymentConfig] = useState(false);
+  const [disconnectingPayment, setDisconnectingPayment] = useState(false);
+  const [paymentConfigError, setPaymentConfigError] = useState<string | null>(null);
+  const [paymentConfigNotice, setPaymentConfigNotice] = useState<string | null>(null);
+
   useEffect(() => {
     if (!snapshot) return;
     const r = snapshot.restaurant;
@@ -65,6 +83,56 @@ export default function AdminSettingsPage({
     setWifiPassword(r.wifi_password ?? "");
     setFeatures(r.enabled_features_json ?? {});
   }, [snapshot]);
+
+  const restaurantId = snapshot?.restaurant.id ?? null;
+
+  useEffect(() => {
+    if (!restaurantId) return;
+    let active = true;
+    setPaymentConfigLoading(true);
+    setPaymentConfigError(null);
+
+    void (async () => {
+      try {
+        const authHeaders = await getAuthHeaders();
+        const res = await fetch(
+          `/api/admin/payment-config?restaurantId=${encodeURIComponent(restaurantId)}`,
+          {
+            headers: authHeaders,
+            cache: "no-store",
+          }
+        );
+        const data = (await res.json()) as {
+          configured?: boolean;
+          onlinePaymentsEnabled?: boolean;
+          razorpayKeyId?: string | null;
+          maskedSecret?: string | null;
+          keyMode?: "test" | "live" | null;
+          error?: string;
+        };
+        if (!active) return;
+        if (!res.ok) {
+          setPaymentConfigError(data.error ?? "Unable to load payment configuration.");
+          return;
+        }
+        setPaymentConfigured(Boolean(data.configured));
+        setOnlinePaymentsEnabled(Boolean(data.onlinePaymentsEnabled));
+        setRazorpayKeyId(data.razorpayKeyId ?? "");
+        setMaskedSecret(data.maskedSecret ?? null);
+        setKeyMode(data.keyMode ?? null);
+      } catch {
+        if (active) {
+          setPaymentConfigError("Unable to load payment configuration.");
+        }
+      } finally {
+        if (active) setPaymentConfigLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [restaurantId]);
 
   if (loading || !snapshot) {
     return (
@@ -146,6 +214,106 @@ export default function AdminSettingsPage({
   const toggleFeatureFlag = (key: keyof EnabledFeatures) => {
     if (!planAllowsEngagement) return;
     setFeatures((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleSavePaymentConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setPaymentConfigError(null);
+    setPaymentConfigNotice(null);
+
+    const trimmedKeyId = razorpayKeyId.trim();
+    const trimmedSecret = razorpayKeySecret.trim();
+
+    if (!trimmedKeyId) {
+      setPaymentConfigError(
+        "Please enter your Razorpay Key ID (starting with rzp_test_ or rzp_live_)."
+      );
+      return;
+    }
+    if (!/^rzp_(test|live)_[A-Za-z0-9]+$/.test(trimmedKeyId)) {
+      setPaymentConfigError(
+        "Invalid Razorpay Key ID format. It must start with rzp_test_ or rzp_live_."
+      );
+      return;
+    }
+    if (!paymentConfigured && !trimmedSecret) {
+      setPaymentConfigError("Please enter your Razorpay Key Secret.");
+      return;
+    }
+
+    setSavingPaymentConfig(true);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch("/api/admin/payment-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          restaurantId: restaurant.id,
+          razorpayKeyId: trimmedKeyId,
+          razorpayKeySecret: trimmedSecret || undefined,
+          onlinePaymentsEnabled: paymentConfigured ? onlinePaymentsEnabled : true,
+        }),
+      });
+      const data = (await res.json()) as {
+        configured?: boolean;
+        onlinePaymentsEnabled?: boolean;
+        razorpayKeyId?: string | null;
+        maskedSecret?: string | null;
+        keyMode?: "test" | "live" | null;
+        error?: string;
+      };
+      if (!res.ok) {
+        setPaymentConfigError(data.error ?? "Failed to save Razorpay keys.");
+        return;
+      }
+
+      setPaymentConfigured(Boolean(data.configured));
+      setOnlinePaymentsEnabled(Boolean(data.onlinePaymentsEnabled));
+      setRazorpayKeyId(data.razorpayKeyId ?? trimmedKeyId);
+      setMaskedSecret(data.maskedSecret ?? null);
+      setKeyMode(data.keyMode ?? null);
+      setRazorpayKeySecret("");
+      setPaymentConfigNotice("Razorpay keys encrypted & saved securely.");
+      toast("Guest online payment settings saved");
+      setTimeout(() => setPaymentConfigNotice(null), 3000);
+    } catch {
+      setPaymentConfigError("Network error while saving Razorpay keys.");
+    } finally {
+      setSavingPaymentConfig(false);
+    }
+  };
+
+  const handleDisconnectPayment = async () => {
+    setPaymentConfigError(null);
+    setPaymentConfigNotice(null);
+    setDisconnectingPayment(true);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(
+        `/api/admin/payment-config?restaurantId=${encodeURIComponent(restaurant.id)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders,
+        }
+      );
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setPaymentConfigError(data.error ?? "Failed to disconnect Razorpay.");
+        return;
+      }
+
+      setPaymentConfigured(false);
+      setOnlinePaymentsEnabled(false);
+      setRazorpayKeyId("");
+      setRazorpayKeySecret("");
+      setMaskedSecret(null);
+      setKeyMode(null);
+      toast("Razorpay disconnected — guest bills set to Cash Only", "info");
+    } catch {
+      setPaymentConfigError("Network error while disconnecting Razorpay.");
+    } finally {
+      setDisconnectingPayment(false);
+    }
   };
 
   return (
@@ -386,6 +554,161 @@ export default function AdminSettingsPage({
           </button>
         </div>
       </form>
+
+      {/* Guest Online Payments (BYOK Razorpay) */}
+      <section className="space-y-5 rounded-3xl border border-surface-border bg-surface-card p-6 shadow-card-light">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-extrabold">
+              <CreditCard className="h-4 w-4 text-brand-accent" />
+              Guest Online Payments (Razorpay)
+            </h2>
+            <p className="mt-1 text-xs text-ink-secondary">
+              Connect your restaurant&apos;s own Razorpay merchant account for QR table UPI &amp; card payments.
+            </p>
+          </div>
+
+          {paymentConfigLoading ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-3 py-1 text-[11px] font-bold text-ink-muted">
+              Checking status...
+            </span>
+          ) : paymentConfigured && onlinePaymentsEnabled && keyMode === "live" ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-status-live/15 px-3 py-1 text-[11px] font-bold text-status-live">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Connected · Live Mode
+            </span>
+          ) : paymentConfigured && onlinePaymentsEnabled && keyMode === "test" ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-600">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Connected · Test Mode
+            </span>
+          ) : paymentConfigured && !onlinePaymentsEnabled ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-3 py-1 text-[11px] font-bold text-ink-secondary">
+              Paused · Cash Only
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-3 py-1 text-[11px] font-bold text-ink-muted">
+              Not Connected — Cash Only
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-start gap-2.5 rounded-2xl border border-surface-border bg-surface-canvas px-4 py-3 text-xs text-ink-secondary">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-accent" />
+          <p>
+            Guest table bills settle{" "}
+            <span className="font-bold text-ink-primary">
+              directly into your restaurant&apos;s own Razorpay bank account
+            </span>
+            . Your Razorpay Key Secret is encrypted at rest with AES-256-GCM and is never
+            exposed to browsers or guests.
+          </p>
+        </div>
+
+        {paymentConfigError && (
+          <div className="flex items-center gap-2 rounded-2xl border border-status-alert/30 bg-status-alert/10 px-4 py-3 text-xs font-medium text-status-alert">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{paymentConfigError}</span>
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleSavePaymentConfig(e)} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                <KeyRound className="h-3.5 w-3.5 text-brand-accent" />
+                Razorpay Key ID
+              </label>
+              <input
+                type="text"
+                value={razorpayKeyId}
+                onChange={(e) => setRazorpayKeyId(e.target.value)}
+                placeholder="rzp_test_... or rzp_live_..."
+                className="w-full rounded-xl border border-surface-border bg-surface-canvas px-3.5 py-2.5 tabular-mono text-sm outline-none focus:border-brand-accent"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                <Lock className="h-3.5 w-3.5 text-brand-accent" />
+                Razorpay Key Secret
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={razorpayKeySecret}
+                onChange={(e) => setRazorpayKeySecret(e.target.value)}
+                placeholder={
+                  maskedSecret
+                    ? `${maskedSecret} (leave blank to keep saved)`
+                    : "Enter Razorpay Key Secret"
+                }
+                className="w-full rounded-xl border border-surface-border bg-surface-canvas px-3.5 py-2.5 tabular-mono text-sm outline-none focus:border-brand-accent"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-surface-border bg-surface-canvas px-4 py-3">
+            <div>
+              <p className="text-xs font-bold text-ink-primary">
+                Enable Online Table Payments
+              </p>
+              <p className="text-[11px] text-ink-secondary">
+                When turned off, guests will only see Cash at Table on their QR bill.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={onlinePaymentsEnabled}
+              onClick={() => setOnlinePaymentsEnabled((prev) => !prev)}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+                onlinePaymentsEnabled ? "bg-status-live" : "bg-surface-border"
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                  onlinePaymentsEnabled ? "translate-x-6" : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            {paymentConfigNotice ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-status-live">
+                <CheckCircle2 className="h-4 w-4" />
+                {paymentConfigNotice}
+              </span>
+            ) : (
+              <span />
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {paymentConfigured && (
+                <button
+                  type="button"
+                  disabled={disconnectingPayment || savingPaymentConfig}
+                  onClick={() => void handleDisconnectPayment()}
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-status-alert/30 bg-status-alert/10 px-4 py-2.5 text-xs font-bold text-status-alert transition hover:bg-status-alert/15 disabled:opacity-50"
+                >
+                  <Unplug className="h-3.5 w-3.5" />
+                  {disconnectingPayment ? "Disconnecting..." : "Disconnect"}
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={savingPaymentConfig || disconnectingPayment}
+                className="inline-flex items-center gap-2 rounded-2xl px-5 py-2.5 text-xs font-bold text-white shadow-glow-orange transition hover:opacity-95 disabled:opacity-50"
+                style={{ backgroundColor: brandColor }}
+              >
+                <Save className="h-4 w-4" />
+                {savingPaymentConfig ? "Saving Keys..." : "Save Payment Keys"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
 
       {/* Kitchen Stations Management */}
       <section className="space-y-4 rounded-3xl border border-surface-border bg-surface-card p-6 shadow-card-light">

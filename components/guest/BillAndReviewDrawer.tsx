@@ -123,6 +123,17 @@ export function BillAndReviewDrawer({
   const [paying, setPaying] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [cashRequested, setCashRequested] = useState(false);
+  const [paymentAvailability, setPaymentAvailability] = useState<{
+    checked: boolean;
+    onlinePaymentsEnabled: boolean;
+    razorpayEnabled: boolean;
+    stripeEnabled: boolean;
+  }>({
+    checked: false,
+    onlinePaymentsEnabled: true,
+    razorpayEnabled: true,
+    stripeEnabled: true,
+  });
 
   // Post-payment Receipt & Review state (snapshots items so refresh() clearing activeOrder never blanks the receipt)
   const [paidSummary, setPaidSummary] = useState<{
@@ -161,6 +172,64 @@ export function BillAndReviewDrawer({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
+
+  // Precheck whether this restaurant has connected online payments (BYOK Razorpay / Stripe)
+  useEffect(() => {
+    if (!open || !restaurant.id) return;
+    let active = true;
+
+    void fetch(
+      `/api/orders/checkout?restaurantId=${encodeURIComponent(restaurant.id)}`,
+      { cache: "no-store" }
+    )
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          online_payments_enabled?: boolean;
+          onlinePaymentsEnabled?: boolean;
+          razorpayEnabled?: boolean;
+          stripeEnabled?: boolean;
+        };
+      })
+      .then((data) => {
+        if (!active || !data) return;
+        const onlineEnabled = Boolean(
+          data.online_payments_enabled ?? data.onlinePaymentsEnabled
+        );
+        const razorpayEnabled = Boolean(data.razorpayEnabled);
+        const stripeEnabled = Boolean(data.stripeEnabled);
+
+        setPaymentAvailability({
+          checked: true,
+          onlinePaymentsEnabled: onlineEnabled,
+          razorpayEnabled,
+          stripeEnabled,
+        });
+
+        if (!onlineEnabled) {
+          setPaymentMethod("Cash");
+          setPaymentError(null);
+        } else {
+          setPaymentMethod((prev) => {
+            if (prev === "Cash") {
+              return razorpayEnabled
+                ? "UPI / Bank Transfer"
+                : stripeEnabled
+                  ? "Card"
+                  : "Cash";
+            }
+            return prev;
+          });
+        }
+      })
+      .catch(() => {
+        // Keep current state on transient network error
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [open, restaurant.id]);
 
   if (!open) return null;
 
@@ -276,10 +345,20 @@ export function BillAndReviewDrawer({
         amount?: number;
         currency?: string;
         checkoutUrl?: string;
+        code?: string;
         error?: string;
       };
 
       if (!checkoutRes.ok) {
+        if (checkoutData.code === "RESTAURANT_PAYMENTS_NOT_CONFIGURED") {
+          setPaymentAvailability((prev) => ({
+            ...prev,
+            checked: true,
+            onlinePaymentsEnabled: false,
+            razorpayEnabled: false,
+          }));
+          setPaymentMethod("Cash");
+        }
         throw new Error(checkoutData.error ?? "Unable to initialize payment.");
       }
 
@@ -823,28 +902,70 @@ export function BillAndReviewDrawer({
                   <p className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
                     Payment Method
                   </p>
+                  {paymentAvailability.checked &&
+                    !paymentAvailability.onlinePaymentsEnabled && (
+                      <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-ink-secondary">
+                        <Banknote className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        <p>
+                          Online payments are not enabled for{" "}
+                          <span className="font-bold text-ink-primary">
+                            {restaurant.name}
+                          </span>{" "}
+                          yet. Please choose{" "}
+                          <span className="font-bold text-ink-primary">
+                            Cash at Table
+                          </span>{" "}
+                          and a waiter will assist you shortly.
+                        </p>
+                      </div>
+                    )}
                   <div className="grid gap-2 sm:grid-cols-2">
                     {PAYMENT_METHODS.map((pm) => {
                       const active = paymentMethod === pm.id;
+                      const gateway =
+                        pm.gateway === "auto"
+                          ? restaurant.currency === "₹"
+                            ? "razorpay"
+                            : "stripe"
+                          : pm.gateway;
+                      const isMethodAvailable =
+                        gateway === "cash" ||
+                        !paymentAvailability.checked ||
+                        (paymentAvailability.onlinePaymentsEnabled &&
+                          (gateway === "razorpay"
+                            ? paymentAvailability.razorpayEnabled
+                            : paymentAvailability.stripeEnabled));
                       return (
                         <button
                           key={pm.id}
                           type="button"
+                          disabled={!isMethodAvailable}
                           onClick={() => {
+                            if (!isMethodAvailable) return;
                             setPaymentMethod(pm.id);
                             setPaymentError(null);
                           }}
                           className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition ${
-                            active
-                              ? "border-brand-accent bg-brand-accent-soft text-brand-accent"
-                              : "border-surface-border bg-surface-canvas text-ink-primary"
+                            !isMethodAvailable
+                              ? "cursor-not-allowed border-surface-border bg-surface-muted/60 text-ink-muted opacity-60"
+                              : active
+                                ? "border-brand-accent bg-brand-accent-soft text-brand-accent"
+                                : "border-surface-border bg-surface-canvas text-ink-primary"
                           }`}
                         >
                           <span className="inline-flex items-center gap-2">
                             <pm.icon className="h-4 w-4" />
                             {pm.label}
                           </span>
-                          {active && <Check className="h-3.5 w-3.5" />}
+                          {!isMethodAvailable ? (
+                            <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-ink-muted">
+                              {!paymentAvailability.onlinePaymentsEnabled
+                                ? "Cash Only"
+                                : "Unavailable"}
+                            </span>
+                          ) : (
+                            active && <Check className="h-3.5 w-3.5" />
+                          )}
                         </button>
                       );
                     })}

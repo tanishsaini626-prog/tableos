@@ -192,6 +192,15 @@ CREATE TABLE IF NOT EXISTS public.customers (
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Dedicated server-only payment credentials table (never exposed on public `restaurants`)
+CREATE TABLE IF NOT EXISTS public.restaurant_payment_configs (
+  restaurant_id           UUID PRIMARY KEY REFERENCES public.restaurants(id) ON DELETE CASCADE,
+  razorpay_key_id         TEXT,
+  razorpay_key_secret_enc TEXT,
+  online_payments_enabled BOOLEAN NOT NULL DEFAULT false,
+  updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ============================================================================
 -- 2. INDEXES FOR MULTI-TENANT PERFORMANCE
 -- ============================================================================
@@ -288,8 +297,9 @@ ALTER TABLE public.menu_items         ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders             ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.order_items        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reviews            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.game_sessions      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.customers          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.game_sessions              ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.customers                  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.restaurant_payment_configs ENABLE ROW LEVEL SECURITY;
 
 -- Base schema & table grants so fresh Supabase projects never hit 42501 permission denied
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
@@ -301,6 +311,10 @@ GRANT SELECT ON public.restaurants, public.kitchen_stations, public.menu_categor
 GRANT SELECT, INSERT, UPDATE ON public.floor_tables, public.orders, public.order_items, public.game_sessions TO anon;
 GRANT SELECT, INSERT ON public.reviews TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+
+-- Strictly deny all anon & direct browser access to restaurant_payment_configs (service_role API routes only)
+REVOKE ALL ON public.restaurant_payment_configs FROM anon, authenticated;
+GRANT ALL ON public.restaurant_payment_configs TO service_role;
 
 -- ----------------------------------------------------------------------------
 -- restaurants
@@ -557,6 +571,16 @@ DROP POLICY IF EXISTS "customers_owner_delete" ON public.customers;
 CREATE POLICY "customers_owner_delete"
   ON public.customers FOR DELETE
   USING (public.has_restaurant_role(restaurant_id, ARRAY['owner']));
+
+-- ----------------------------------------------------------------------------
+-- restaurant_payment_configs (STRICTLY server-only via service_role; deny all browser access)
+-- ----------------------------------------------------------------------------
+DROP POLICY IF EXISTS "restaurant_payment_configs_deny_all" ON public.restaurant_payment_configs;
+CREATE POLICY "restaurant_payment_configs_deny_all"
+  ON public.restaurant_payment_configs FOR ALL
+  TO anon, authenticated
+  USING (false)
+  WITH CHECK (false);
 
 -- ============================================================================
 -- 4B. COLUMN-LEVEL ANON GUARD TRIGGERS (prevent guest tampering)

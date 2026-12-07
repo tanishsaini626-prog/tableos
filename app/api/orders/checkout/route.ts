@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { getAppUrl, normalizeBaseUrl } from "@/lib/env";
+import { resolveGuestRazorpayCredentials } from "@/lib/payment-config";
 import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 
@@ -15,6 +16,12 @@ interface OrderCheckoutRequest {
   returnUrl?: string;
 }
 
+const NOT_CONFIGURED_PAYLOAD = {
+  code: "RESTAURANT_PAYMENTS_NOT_CONFIGURED",
+  error:
+    "Online payments are not enabled for this restaurant yet. Please choose Cash at Table.",
+} as const;
+
 function normalizeCurrencyCode(symbolOrCode: string): string {
   const s = symbolOrCode.trim();
   if (s === "₹" || s.toUpperCase() === "INR") return "INR";
@@ -22,6 +29,67 @@ function normalizeCurrencyCode(symbolOrCode: string): string {
   if (s === "€" || s.toUpperCase() === "EUR") return "EUR";
   if (s === "£" || s.toUpperCase() === "GBP") return "GBP";
   return "USD";
+}
+
+/**
+ * Lightweight public precheck so the guest Bill & Pay drawer knows whether
+ * this restaurant has connected online payments or should default to Cash at Table.
+ * Never returns secrets or credentials.
+ */
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const restaurantId = searchParams.get("restaurantId")?.trim();
+    if (!restaurantId) {
+      return NextResponse.json(
+        { error: "Missing required query parameter: restaurantId." },
+        { status: 400 }
+      );
+    }
+
+    const admin = getSupabaseAdminClient();
+    const rzpConfig = await resolveGuestRazorpayCredentials(restaurantId);
+    const razorpayEnabled =
+      rzpConfig.status === "ready" || rzpConfig.status === "demo";
+
+    if (!admin) {
+      const onlineEnabled = rzpConfig.status !== "unconfigured";
+      return NextResponse.json({
+        online_payments_enabled: onlineEnabled,
+        onlinePaymentsEnabled: onlineEnabled,
+        razorpayEnabled,
+        stripeEnabled: onlineEnabled,
+        mode: "demo",
+      });
+    }
+
+    const { data: rest } = await admin
+      .from("restaurants")
+      .select("currency")
+      .eq("id", restaurantId)
+      .maybeSingle();
+
+    const currencyCode = normalizeCurrencyCode(rest?.currency ?? "₹");
+    const stripeEnabled = Boolean(process.env.STRIPE_SECRET_KEY?.trim());
+    const onlineEnabled =
+      currencyCode === "INR" ? razorpayEnabled : razorpayEnabled || stripeEnabled;
+
+    return NextResponse.json({
+      online_payments_enabled: onlineEnabled,
+      onlinePaymentsEnabled: onlineEnabled,
+      razorpayEnabled,
+      stripeEnabled,
+      mode: "live",
+    });
+  } catch {
+    return NextResponse.json({
+      online_payments_enabled: false,
+      onlinePaymentsEnabled: false,
+      razorpayEnabled: false,
+      stripeEnabled: false,
+      mode: "live",
+    });
+  }
 }
 
 export async function POST(request: Request) {
@@ -130,52 +198,61 @@ export async function POST(request: Request) {
     const tipAmount = authoritativeTip;
     const amount = authoritativeAmount;
 
-    // 1. Live Razorpay Orders API (INR / UPI / Cards)
-    const rzpKeyId = process.env.RAZORPAY_KEY_ID?.trim();
-    const rzpKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    // 1. Per-Restaurant BYOK Razorpay Orders API (INR / UPI / Cards)
+    if (provider === "razorpay") {
+      const rzpConfig = await resolveGuestRazorpayCredentials(restaurantId);
 
-    if (provider === "razorpay" && rzpKeyId && rzpKeySecret) {
-      const authHeader = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString("base64");
-      const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
-        method: "POST",
-        headers: {
-          Authorization: `Basic ${authHeader}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          amount: minorUnitAmount,
-          currency: currencyCode,
-          receipt: `ord_${orderId.slice(0, 20)}`,
-          notes: {
-            restaurant_id: restaurantId,
-            order_id: orderId,
-            tip_amount: String(tipAmount),
-            split_share: splitShareLabel ?? "Full Bill",
-          },
-        }),
-      });
-
-      const rzpJson = (await rzpRes.json()) as {
-        id?: string;
-        amount?: number;
-        currency?: string;
-        error?: { description?: string };
-      };
-
-      if (!rzpRes.ok || !rzpJson.id) {
-        return NextResponse.json(
-          { error: rzpJson.error?.description ?? "Failed to create Razorpay order." },
-          { status: 502 }
-        );
+      if (rzpConfig.status === "unconfigured") {
+        return NextResponse.json(NOT_CONFIGURED_PAYLOAD, { status: 400 });
       }
 
-      return NextResponse.json({
-        mode: "razorpay",
-        orderId: rzpJson.id,
-        keyId: rzpKeyId,
-        amount: rzpJson.amount ?? minorUnitAmount,
-        currency: rzpJson.currency ?? currencyCode,
-      });
+      if (rzpConfig.status === "ready") {
+        const authHeader = Buffer.from(
+          `${rzpConfig.keyId}:${rzpConfig.keySecret}`
+        ).toString("base64");
+
+        const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${authHeader}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            amount: minorUnitAmount,
+            currency: currencyCode,
+            receipt: `ord_${orderId.slice(0, 20)}`,
+            notes: {
+              restaurant_id: restaurantId,
+              order_id: orderId,
+              tip_amount: String(tipAmount),
+              split_share: splitShareLabel ?? "Full Bill",
+            },
+          }),
+        });
+
+        const rzpJson = (await rzpRes.json()) as {
+          id?: string;
+          amount?: number;
+          currency?: string;
+          error?: { description?: string };
+        };
+
+        if (!rzpRes.ok || !rzpJson.id) {
+          return NextResponse.json(
+            { error: rzpJson.error?.description ?? "Failed to create Razorpay order." },
+            { status: 502 }
+          );
+        }
+
+        return NextResponse.json({
+          mode: "razorpay",
+          orderId: rzpJson.id,
+          keyId: rzpConfig.keyId,
+          amount: rzpJson.amount ?? minorUnitAmount,
+          currency: rzpJson.currency ?? currencyCode,
+        });
+      }
+      // rzpConfig.status === "demo" falls through to Local Demo Mode below
     }
 
     // 2. Live Stripe Checkout Session (USD/EUR/GBP / Card / Apple Pay / Google Pay)
@@ -236,7 +313,17 @@ export async function POST(request: Request) {
       });
     }
 
-    // 3. Demo Fallback when live provider keys are absent
+    // In Supabase Production Mode, never allow unconfigured online providers to fall back to demo
+    if (admin) {
+      return NextResponse.json(NOT_CONFIGURED_PAYLOAD, { status: 400 });
+    }
+
+    // 3. Local Demo Mode Fallback (when Supabase env vars are blank)
+    const demoRzpConfig = await resolveGuestRazorpayCredentials(restaurantId);
+    if (demoRzpConfig.status === "unconfigured") {
+      return NextResponse.json(NOT_CONFIGURED_PAYLOAD, { status: 400 });
+    }
+
     return NextResponse.json({
       mode: "demo",
       sessionId: `demo_pay_${crypto.randomBytes(8).toString("hex")}`,
