@@ -1,7 +1,9 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChefHat,
@@ -9,6 +11,8 @@ import {
   Layers,
 } from "lucide-react";
 import { DemoCheckoutModal } from "@/components/billing/DemoCheckoutModal";
+import { useToast } from "@/components/ui/ToastProvider";
+import { useAuth } from "@/lib/auth";
 import { getAuthHeaders } from "@/lib/auth/client-token";
 import {
   getBillingPrice,
@@ -22,6 +26,10 @@ import {
   canAddKitchenStation,
   canAddTable,
 } from "@/lib/plans";
+import {
+  loadRazorpayScript,
+  type RazorpaySubscriptionHandlerResponse,
+} from "@/lib/razorpay-client";
 import { useTenantSnapshot } from "@/lib/store/use-tenant-snapshot";
 import type { BillingProvider, PlanTier } from "@/lib/types";
 
@@ -31,13 +39,26 @@ export default function AdminBillingPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = use(params);
+  const router = useRouter();
+  const { user } = useAuth();
+  const { toast } = useToast();
   const { snapshot, loading, client, refresh } = useTenantSnapshot(slug);
 
   const [currency, setCurrency] = useState<"INR" | "USD">("INR");
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [demoCheckout, setDemoCheckout] = useState<CheckoutResponseBody | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const upgraded = new URLSearchParams(window.location.search).get("upgraded");
+    if (upgraded && upgraded in PLAN_DEFINITIONS) {
+      const tier = upgraded as PlanTier;
+      setMessage(`Upgraded to ${PLAN_DEFINITIONS[tier].name} plan!`);
+    }
+  }, []);
 
   if (loading || !snapshot) {
     return (
@@ -65,6 +86,7 @@ export default function AdminBillingPage({
   const handleSelectPlan = async (targetTier: PlanTier) => {
     setBusy(true);
     setMessage(null);
+    setErrorMessage(null);
     try {
       const authHeaders = await getAuthHeaders();
       if (targetTier !== "free") {
@@ -76,15 +98,115 @@ export default function AdminBillingPage({
             planTier: targetTier,
             billingCycle,
             provider,
+            successUrl:
+              typeof window !== "undefined"
+                ? `${window.location.origin}/${slug}/admin?upgraded=${targetTier}`
+                : undefined,
+            cancelUrl:
+              typeof window !== "undefined"
+                ? `${window.location.origin}/${slug}/admin/billing`
+                : undefined,
           }),
         });
         const data = (await res.json()) as CheckoutResponseBody & { error?: string };
         if (!res.ok) throw new Error(data.error ?? "Checkout initialization failed.");
 
+        // 1. Live Razorpay Standard Checkout JS (inline subscription modal + auto redirect)
+        if (
+          data.mode === "live" &&
+          data.provider === "razorpay" &&
+          data.subscriptionId &&
+          data.keyId
+        ) {
+          const loaded = await loadRazorpayScript();
+          if (!loaded || !window.Razorpay) {
+            if (data.checkoutUrl) {
+              window.location.href = data.checkoutUrl;
+              return;
+            }
+            throw new Error("Could not load Razorpay Checkout script. Please retry.");
+          }
+
+          await new Promise<void>((resolve, reject) => {
+            const rzp = new window.Razorpay!({
+              key: data.keyId!,
+              subscription_id: data.subscriptionId!,
+              name: "TableOS",
+              description: `${PLAN_DEFINITIONS[targetTier].name} (${
+                billingCycle === "annual" ? "Annual" : "Monthly"
+              }) · ${restaurant.name}`,
+              prefill: {
+                name: user?.name || restaurant.name,
+                email: user?.email || undefined,
+              },
+              notes: {
+                restaurant_id: restaurant.id,
+                plan_tier: targetTier,
+              },
+              theme: { color: restaurant.brand_color || "#F25C2A" },
+              handler: (response) => {
+                const rzpResp = response as RazorpaySubscriptionHandlerResponse;
+                void (async () => {
+                  try {
+                    const verifyHeaders = await getAuthHeaders();
+                    const verifyRes = await fetch("/api/billing/verify", {
+                      method: "POST",
+                      headers: {
+                        "Content-Type": "application/json",
+                        ...verifyHeaders,
+                      },
+                      body: JSON.stringify({
+                        restaurantId: restaurant.id,
+                        planTier: targetTier,
+                        billingCycle,
+                        razorpay_payment_id: rzpResp.razorpay_payment_id,
+                        razorpay_subscription_id:
+                          rzpResp.razorpay_subscription_id || data.subscriptionId,
+                        razorpay_signature: rzpResp.razorpay_signature,
+                      }),
+                    });
+                    const verifyJson = (await verifyRes.json()) as {
+                      verified?: boolean;
+                      persisted?: boolean;
+                      patch?: RestaurantBillingPatch;
+                      error?: string;
+                    };
+                    if (!verifyRes.ok || !verifyJson.verified) {
+                      throw new Error(
+                        verifyJson.error ?? "Subscription payment verification failed."
+                      );
+                    }
+                    if (!verifyJson.persisted && verifyJson.patch) {
+                      await client.updateRestaurant(restaurant.id, verifyJson.patch);
+                    }
+                    await refresh();
+                    const planName = PLAN_DEFINITIONS[targetTier].name;
+                    toast(`Upgraded to ${planName}! Redirecting to dashboard...`);
+                    setMessage(`Activated ${planName} plan!`);
+                    router.push(`/${slug}/admin?upgraded=${targetTier}`);
+                    resolve();
+                  } catch (verifyErr) {
+                    reject(verifyErr);
+                  }
+                })();
+              },
+              modal: {
+                ondismiss: () =>
+                  reject(new Error("Subscription checkout was canceled. You can retry anytime.")),
+              },
+            });
+            rzp.open();
+          });
+          return;
+        }
+
+        // 2. Live Stripe Checkout redirect (or hosted URL fallback)
         if (data.mode === "live" && data.checkoutUrl) {
           window.location.href = data.checkoutUrl;
           return;
         }
+
+        // 3. Local Demo Mode interactive checkout modal
         setDemoCheckout(data);
         return;
       }
@@ -107,7 +229,7 @@ export default function AdminBillingPage({
       }
       setMessage("Switched to Starter (Free) plan.");
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Billing request failed.");
+      setErrorMessage(err instanceof Error ? err.message : "Billing request failed.");
     } finally {
       setBusy(false);
     }
@@ -116,6 +238,7 @@ export default function AdminBillingPage({
   const handlePortalAction = async (action: "cancel" | "reactivate") => {
     setBusy(true);
     setMessage(null);
+    setErrorMessage(null);
     try {
       const authHeaders = await getAuthHeaders();
       const res = await fetch("/api/billing/portal", {
@@ -135,7 +258,7 @@ export default function AdminBillingPage({
           : "Subscription reactivated!"
       );
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Portal request failed.");
+      setErrorMessage(err instanceof Error ? err.message : "Portal request failed.");
     } finally {
       setBusy(false);
     }
@@ -254,8 +377,14 @@ export default function AdminBillingPage({
 
         {message && (
           <div className="mt-4 flex items-center gap-2 rounded-xl bg-status-live/10 px-4 py-2.5 text-xs font-semibold text-status-live">
-            <CheckCircle2 className="h-4 w-4" />
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
             {message}
+          </div>
+        )}
+        {errorMessage && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-status-alert/30 bg-status-alert/10 px-4 py-2.5 text-xs font-semibold text-status-alert">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {errorMessage}
           </div>
         )}
       </section>

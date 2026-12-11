@@ -49,6 +49,8 @@ export interface CheckoutResponseBody {
   sessionId: string;
   checkoutUrl?: string;
   subscriptionId?: string;
+  keyId?: string;
+  restaurantId?: string;
   planTier: PlanTier;
   billingCycle: BillingCycle;
   amount: number;

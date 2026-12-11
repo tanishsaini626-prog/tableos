@@ -28,6 +28,10 @@ import {
   type CheckoutResponseBody,
 } from "@/lib/billing";
 import { PLAN_DEFINITIONS } from "@/lib/plans";
+import {
+  loadRazorpayScript,
+  type RazorpaySubscriptionHandlerResponse,
+} from "@/lib/razorpay-client";
 import { getDataClient, type StarterMenuTemplate } from "@/lib/store";
 import type { BillingProvider, PlanTier } from "@/lib/types";
 
@@ -173,6 +177,7 @@ export default function OnboardingPage() {
     subscriptionStatus: "trialing" | "active";
     billingProvider: BillingProvider | null;
     providerSubscriptionId?: string | null;
+    upgradedQuery?: boolean;
   }) => {
     const periodDays =
       opts.subscriptionStatus === "trialing"
@@ -202,7 +207,10 @@ export default function OnboardingPage() {
     });
 
     attachRestaurantToUser(snapshot.restaurant.id, snapshot.restaurant.slug);
-    router.push(`/${snapshot.restaurant.slug}/admin`);
+    const dest = opts.upgradedQuery
+      ? `/${snapshot.restaurant.slug}/admin?upgraded=${opts.planTier}`
+      : `/${snapshot.restaurant.slug}/admin`;
+    router.push(dest);
   };
 
   const handleActivate = async () => {
@@ -219,12 +227,13 @@ export default function OnboardingPage() {
       }
 
       // Call billing checkout API
+      const pendingRestaurantId = `pending-${slug}`;
       const authHeaders = await getAuthHeaders();
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
-          restaurantId: `pending-${slug}`,
+          restaurantId: pendingRestaurantId,
           planTier: selectedPlan,
           billingCycle,
           provider,
@@ -236,12 +245,100 @@ export default function OnboardingPage() {
         throw new Error(data.error ?? "Failed to start checkout.");
       }
 
+      // 1. Live Razorpay Standard Checkout JS (inline subscription modal + auto redirect)
+      if (
+        data.mode === "live" &&
+        data.provider === "razorpay" &&
+        data.subscriptionId &&
+        data.keyId
+      ) {
+        const loaded = await loadRazorpayScript();
+        if (!loaded || !window.Razorpay) {
+          if (data.checkoutUrl) {
+            window.location.href = data.checkoutUrl;
+            return;
+          }
+          throw new Error("Could not load Razorpay Checkout script. Please retry.");
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          const rzp = new window.Razorpay!({
+            key: data.keyId!,
+            subscription_id: data.subscriptionId!,
+            name: "TableOS",
+            description: `${PLAN_DEFINITIONS[selectedPlan].name} (${
+              billingCycle === "annual" ? "Annual" : "Monthly"
+            }) · ${name}`,
+            prefill: {
+              name: user?.name || name,
+              email: user?.email || undefined,
+            },
+            notes: {
+              restaurant_id: pendingRestaurantId,
+              plan_tier: selectedPlan,
+            },
+            theme: { color: brandColor || "#F25C2A" },
+            handler: (response) => {
+              const rzpResp = response as RazorpaySubscriptionHandlerResponse;
+              void (async () => {
+                try {
+                  const verifyHeaders = await getAuthHeaders();
+                  const verifyRes = await fetch("/api/billing/verify", {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      ...verifyHeaders,
+                    },
+                    body: JSON.stringify({
+                      restaurantId: pendingRestaurantId,
+                      planTier: selectedPlan,
+                      billingCycle,
+                      razorpay_payment_id: rzpResp.razorpay_payment_id,
+                      razorpay_subscription_id:
+                        rzpResp.razorpay_subscription_id || data.subscriptionId,
+                      razorpay_signature: rzpResp.razorpay_signature,
+                    }),
+                  });
+                  const verifyJson = (await verifyRes.json()) as {
+                    verified?: boolean;
+                    error?: string;
+                  };
+                  if (!verifyRes.ok || !verifyJson.verified) {
+                    throw new Error(
+                      verifyJson.error ?? "Subscription verification failed."
+                    );
+                  }
+                  await finalizeTenantCreation({
+                    planTier: selectedPlan,
+                    subscriptionStatus: "active",
+                    billingProvider: "razorpay",
+                    providerSubscriptionId:
+                      rzpResp.razorpay_subscription_id || data.subscriptionId,
+                    upgradedQuery: true,
+                  });
+                  resolve();
+                } catch (verifyErr) {
+                  reject(verifyErr);
+                }
+              })();
+            },
+            modal: {
+              ondismiss: () =>
+                reject(new Error("Payment was canceled. You can retry anytime.")),
+            },
+          });
+          rzp.open();
+        });
+        return;
+      }
+
+      // 2. Live Stripe Checkout redirect (or hosted URL fallback)
       if (data.mode === "live" && data.checkoutUrl) {
         window.location.href = data.checkoutUrl;
         return;
       }
 
-      // Open interactive Demo Checkout Modal
+      // 3. Open interactive Demo Checkout Modal
       setDemoCheckoutSession(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not complete onboarding.");

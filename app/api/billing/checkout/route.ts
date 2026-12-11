@@ -144,11 +144,13 @@ export async function POST(request: Request) {
         provider: "razorpay",
         sessionId: rzpJson.id,
         subscriptionId: rzpJson.id,
+        keyId: rzpKeyId,
         checkoutUrl: rzpJson.short_url,
         planTier,
         billingCycle,
         amount: billedAmount,
         currency,
+        restaurantId,
       };
       return NextResponse.json(payload);
     }
@@ -164,6 +166,7 @@ export async function POST(request: Request) {
       billingCycle,
       amount: billedAmount,
       currency,
+      restaurantId,
     };
 
     return NextResponse.json(payload);

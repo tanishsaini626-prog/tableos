@@ -18,6 +18,10 @@ import {
   X,
 } from "lucide-react";
 import { getAuthHeaders } from "@/lib/auth/client-token";
+import {
+  loadRazorpayScript,
+  type RazorpayOrderHandlerResponse,
+} from "@/lib/razorpay-client";
 import { formatMoney } from "@/lib/store";
 import type { FloorTable, MenuItem, Order, OrderItem, Restaurant } from "@/lib/types";
 
@@ -37,44 +41,6 @@ const REVIEW_TAGS = [
   "Cozy Vibe",
   "Value for Money",
 ] as const;
-
-interface RazorpayHandlerResponse {
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature: string;
-}
-
-interface RazorpayCheckoutOptions {
-  key: string;
-  amount: number;
-  currency: string;
-  name: string;
-  description: string;
-  order_id: string;
-  theme?: { color?: string };
-  handler: (response: RazorpayHandlerResponse) => void;
-  modal?: { ondismiss?: () => void };
-}
-
-declare global {
-  interface Window {
-    Razorpay?: new (options: RazorpayCheckoutOptions) => { open: () => void };
-  }
-}
-
-function loadRazorpayScript(): Promise<boolean> {
-  if (typeof window === "undefined") return Promise.resolve(false);
-  if (window.Razorpay) return Promise.resolve(true);
-
-  return new Promise((resolve) => {
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.async = true;
-    script.onload = () => resolve(Boolean(window.Razorpay));
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
 
 interface BillAndReviewDrawerProps {
   open: boolean;
@@ -379,6 +345,7 @@ export function BillAndReviewDrawer({
             order_id: checkoutData.orderId!,
             theme: { color: restaurant.brand_color },
             handler: (response) => {
+              const rzpResp = response as RazorpayOrderHandlerResponse;
               void fetch("/api/orders/verify", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -390,9 +357,9 @@ export function BillAndReviewDrawer({
                   tipAmount,
                   totalAmount: grandTotal,
                   paymentMethod,
-                  razorpay_order_id: response.razorpay_order_id,
-                  razorpay_payment_id: response.razorpay_payment_id,
-                  razorpay_signature: response.razorpay_signature,
+                  razorpay_order_id: rzpResp.razorpay_order_id,
+                  razorpay_payment_id: rzpResp.razorpay_payment_id,
+                  razorpay_signature: rzpResp.razorpay_signature,
                 }),
               })
                 .then(async (verifyRes) => {

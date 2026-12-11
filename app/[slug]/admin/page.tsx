@@ -1,12 +1,13 @@
 "use client";
 
-import { use } from "react";
+import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
   Banknote,
   BellRing,
+  CheckCircle2,
   ChefHat,
   Clock,
   CreditCard,
@@ -17,10 +18,12 @@ import {
   Star,
   TrendingUp,
   Users,
+  X,
 } from "lucide-react";
-import { hasFeature } from "@/lib/plans";
+import { hasFeature, PLAN_DEFINITIONS } from "@/lib/plans";
 import { formatMoney } from "@/lib/store";
 import { useTenantSnapshot } from "@/lib/store/use-tenant-snapshot";
+import type { PlanTier } from "@/lib/types";
 
 export default function AdminOverviewPage({
   params,
@@ -28,7 +31,17 @@ export default function AdminOverviewPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = use(params);
-  const { snapshot, loading, error } = useTenantSnapshot(slug);
+  const { snapshot, loading, error, refresh } = useTenantSnapshot(slug);
+  const [upgradedPlan, setUpgradedPlan] = useState<PlanTier | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const upgraded = new URLSearchParams(window.location.search).get("upgraded");
+    if (upgraded && upgraded in PLAN_DEFINITIONS) {
+      setUpgradedPlan(upgraded as PlanTier);
+      void refresh();
+    }
+  }, [refresh]);
 
   if (loading) {
     return (
@@ -196,6 +209,34 @@ export default function AdminOverviewPage({
 
   return (
     <div className="space-y-8">
+      {upgradedPlan && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-status-live/30 bg-status-live/10 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2.5 font-semibold text-status-live">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>
+              Welcome to{" "}
+              <strong className="font-extrabold">
+                TableOS {PLAN_DEFINITIONS[upgradedPlan].name}
+              </strong>
+              ! Your subscription is active and all plan features are unlocked.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setUpgradedPlan(null);
+              if (typeof window !== "undefined") {
+                window.history.replaceState({}, "", `/${slug}/admin`);
+              }
+            }}
+            className="rounded-lg p-1 text-status-live/80 hover:bg-status-live/15 hover:text-status-live"
+            aria-label="Dismiss upgrade notice"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-brand-accent">
